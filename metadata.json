@@ -1,0 +1,6 @@
+{
+  "name": "Verdant Studio",
+  "description": "AI garden and balcony landscaping designer with photo space analysis, climate-adapted plant curation, local nursery matching, and itemized cost planning.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
