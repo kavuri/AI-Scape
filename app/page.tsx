@@ -6,6 +6,7 @@ import {
   ArrowUp,
   AudioLines,
   CheckCircle2,
+  ClipboardCheck,
   ImagePlus,
   Leaf,
   Loader2,
@@ -21,19 +22,28 @@ import { Textarea } from '@/components/ui/textarea';
 import { BeforeAfterSlider } from '@/components/BeforeAfterSlider';
 import { CostBreakdownTable } from '@/components/CostBreakdownTable';
 import { NurseryMapCard } from '@/components/NurseryMapCard';
+import { LandscapeOptionsGallery } from '@/components/LandscapeOptionsGallery';
+import { FinalizeOrderModal } from '@/components/FinalizeOrderModal';
 import { LiveVoiceDock } from '@/components/LiveVoiceDock';
-import { StudioWorkspacePanel } from '@/components/StudioWorkspacePanel';
+import {
+  StudioWorkspacePanel,
+  type StudioPanelTab,
+} from '@/components/StudioWorkspacePanel';
 import type {
   BeforeAfterArtifact,
   ChatArtifact,
   ChatMessage,
   DesignPlanArtifact,
+  DispatchedWorkOrder,
+  LandscapeOptionItem,
+  LandscapeOptionsArtifact,
   NurseryMapArtifact,
   SavedDesignSnapshot,
   ToolExecutionTrace,
 } from '@/lib/types';
 
 const SAVED_DESIGNS_KEY = 'ai-scape-saved-designs-v1';
+const WORK_ORDERS_KEY = 'ai-scape-work-orders-v1';
 
 const SAMPLE_SPACES = [
   {
@@ -42,7 +52,7 @@ const SAMPLE_SPACES = [
     subtitle: 'Compact concrete railing & tiled floor',
     imagePath: '/images/sample_balcony_before_1796476649148.jpg',
     defaultPrompt:
-      'Add trailing pothos hanging baskets, terracotta railing planters, and warm evening fairy lights while keeping the original balcony structure intact.',
+      'Show me 3 pictorial landscaping options for this balcony with plants, pots, lighting, decor, and full scaping costs.',
   },
   {
     id: 'courtyard',
@@ -50,15 +60,15 @@ const SAMPLE_SPACES = [
     subtitle: 'Partial shade stone patio wall',
     imagePath: '/images/sample_courtyard_before_1796476650586.jpg',
     defaultPrompt:
-      'Transform this courtyard with layered tropical foliage, textured clay pots, and soft path lighting without adding bulky furniture.',
+      'Give me 3 pictorial garden makeover options for this courtyard with layered plants, planters, decor, and localized costs.',
   },
 ];
 
 const QUICK_STARTERS = [
   {
-    title: 'Before / After Photo Edit',
+    title: '3 Pictorial Space Options',
     prompt:
-      'Add lush hanging ferns, terracotta railing planters, and warm fairy lights to my balcony while keeping the railing and view untouched.',
+      'Show me 3 distinct pictorial landscaping options for this balcony with recommended plants, pots, decor items, and scaping costs.',
     requiresPhoto: true,
   },
   {
@@ -122,9 +132,9 @@ export default function AiScapePage() {
   const [dragActive, setDragActive] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<'studio' | 'saved'>('studio');
+  const [inspectorTab, setInspectorTab] = useState<StudioPanelTab>('studio');
 
-  // Latest / inspected artifacts & saved snapshots
+  // Latest / inspected artifacts, saved snapshots & gardener work orders
   const [inspectedBeforeAfter, setInspectedBeforeAfter] =
     useState<BeforeAfterArtifact | null>(null);
   const [latestDesignPlan, setLatestDesignPlan] =
@@ -133,17 +143,33 @@ export default function AiScapePage() {
     useState<NurseryMapArtifact | null>(null);
   const [savedDesigns, setSavedDesigns] = useState<SavedDesignSnapshot[]>([]);
   const [savedPlanIds, setSavedPlanIds] = useState<Record<string, boolean>>({});
+  const [workOrders, setWorkOrders] = useState<DispatchedWorkOrder[]>([]);
+
+  // Finalize & Token Deposit Checkout Modal state
+  const [finalizingTarget, setFinalizingTarget] = useState<{
+    option: LandscapeOptionItem;
+    city: string;
+  } | null>(null);
+  const [viewingWorkOrder, setViewingWorkOrder] =
+    useState<DispatchedWorkOrder | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomAnchorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(SAVED_DESIGNS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as SavedDesignSnapshot[];
+      const rawDesigns = localStorage.getItem(SAVED_DESIGNS_KEY);
+      if (rawDesigns) {
+        const parsed = JSON.parse(rawDesigns) as SavedDesignSnapshot[];
         if (Array.isArray(parsed)) {
           setSavedDesigns(parsed);
+        }
+      }
+      const rawOrders = localStorage.getItem(WORK_ORDERS_KEY);
+      if (rawOrders) {
+        const parsedOrders = JSON.parse(rawOrders) as DispatchedWorkOrder[];
+        if (Array.isArray(parsedOrders)) {
+          setWorkOrders(parsedOrders);
         }
       }
     } catch {
@@ -155,6 +181,15 @@ export default function AiScapePage() {
     setSavedDesigns(next);
     try {
       localStorage.setItem(SAVED_DESIGNS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+  }, []);
+
+  const persistWorkOrders = useCallback((next: DispatchedWorkOrder[]) => {
+    setWorkOrders(next);
+    try {
+      localStorage.setItem(WORK_ORDERS_KEY, JSON.stringify(next));
     } catch {
       // ignore quota errors
     }
@@ -207,7 +242,8 @@ export default function AiScapePage() {
   const sendMessage = useCallback(
     async (overridePrompt?: string, overrideImageDataUrl?: string | null) => {
       const text = (overridePrompt ?? inputValue).trim();
-      const imageForTurn = overrideImageDataUrl ?? pendingUploadDataUrl ?? activeImageDataUrl;
+      const imageForTurn =
+        overrideImageDataUrl ?? pendingUploadDataUrl ?? activeImageDataUrl;
 
       if ((!text && !imageForTurn) || isSending) return;
 
@@ -216,7 +252,7 @@ export default function AiScapePage() {
         role: 'user',
         content:
           text ||
-          'Analyze this balcony photo and suggest a greenery and lighting plan.',
+          'Generate 3 distinct pictorial landscaping options for this photo with plants, pots, decor items, and scaping costs.',
         imageUrl: pendingUploadDataUrl || overrideImageDataUrl || undefined,
         createdAt: new Date().toISOString(),
       };
@@ -232,19 +268,17 @@ export default function AiScapePage() {
       setPendingUploadDataUrl(null);
       setIsSending(true);
 
-      const lower = text.toLowerCase();
-      if (lower.includes('nurser') || lower.includes('where to buy') || lower.includes('shop')) {
-        setLoadingStage('Searching verified local nurseries via Google Places...');
-      } else if (
-        imageForTurn &&
-        (lower.includes('add') ||
-          lower.includes('edit') ||
-          lower.includes('light') ||
-          lower.includes('plant') ||
-          lower.includes('transform') ||
-          lower.includes('visualize'))
+      const lower = userMessage.content.toLowerCase();
+      if (
+        lower.includes('nurser') ||
+        lower.includes('where to buy') ||
+        lower.includes('shop')
       ) {
-        setLoadingStage('Rendering balcony edit & planning plant palette...');
+        setLoadingStage('Searching verified local nurseries via Google Places...');
+      } else if (imageForTurn) {
+        setLoadingStage(
+          'Rendering 3 pictorial landscaping options with plants, pots & localized costs...'
+        );
       } else {
         setLoadingStage('Drafting localized planting plan & cost breakdown...');
       }
@@ -299,6 +333,25 @@ export default function AiScapePage() {
         for (const artifact of artifacts) {
           if (artifact.type === 'before_after') {
             setInspectedBeforeAfter(artifact);
+          } else if (artifact.type === 'landscape_options') {
+            if (artifact.city) setActiveCity(artifact.city);
+            const firstRendered = artifact.options.find((o) => o.afterImageUrl);
+            if (firstRendered && firstRendered.afterImageUrl) {
+              setInspectedBeforeAfter({
+                id: `ba-${firstRendered.id}`,
+                type: 'before_after',
+                title: `Option 0${firstRendered.optionNumber} — ${firstRendered.title}`,
+                summary: firstRendered.summary,
+                beforeImageUrl: firstRendered.beforeImageUrl,
+                afterImageUrl: firstRendered.afterImageUrl,
+                editInstructions: firstRendered.visualEditPrompt,
+                preservedElements: [
+                  'Original structure & railing',
+                  'Existing floor plane',
+                  'Natural exterior view',
+                ],
+              });
+            }
           } else if (artifact.type === 'design_plan') {
             setLatestDesignPlan(artifact);
             if (artifact.city) setActiveCity(artifact.city);
@@ -311,7 +364,8 @@ export default function AiScapePage() {
           id: `asst-${Date.now()}`,
           role: 'assistant',
           content:
-            payload.reply || 'Your interactive design artifacts are ready below.',
+            payload.reply ||
+            'Your interactive pictorial design options are ready below.',
           artifacts,
           toolTraces: payload.toolTraces,
           createdAt: new Date().toISOString(),
@@ -345,6 +399,35 @@ export default function AiScapePage() {
     ]
   );
 
+  const handleGenerateMoreOptions = useCallback(
+    (gallery: LandscapeOptionsArtifact) => {
+      const priorStyles = gallery.options
+        .map((o) => `${o.styleLabel} (${o.title})`)
+        .join(', ');
+      void sendMessage(
+        `Generate 3 fresh, visually distinct pictorial landscaping options for my uploaded photo in ${gallery.city} (${gallery.lightCondition}). Make them clearly different from these earlier options: ${priorStyles}. Include plants, pots, decor items, and scaping costs.`
+      );
+    },
+    [sendMessage]
+  );
+
+  const handleOrderDispatched = useCallback(
+    (order: DispatchedWorkOrder) => {
+      persistWorkOrders([order, ...workOrders].slice(0, 20));
+      setInspectorTab('orders');
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `order-${Date.now()}`,
+          role: 'assistant',
+          content: `Work Order ${order.orderId} for "${order.optionTitle}" has been dispatched to ${order.gardenerPartner}. Token paid: ${order.currencySymbol}${order.tokenPaid.toLocaleString()} (balance ${order.currencySymbol}${order.balanceOnCompletion.toLocaleString()} due on completion). Scheduled for ${order.preferredDate} (${order.preferredSlot}).`,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    },
+    [workOrders, persistWorkOrders]
+  );
+
   const handleSaveDesignSnapshot = useCallback(
     (planOverride?: DesignPlanArtifact) => {
       const targetPlan = planOverride || latestDesignPlan || undefined;
@@ -368,7 +451,6 @@ export default function AiScapePage() {
     [
       latestDesignPlan,
       inspectedBeforeAfter,
-      latestNurseryMap,
       activeCity,
       savedDesigns,
       persistSavedDesigns,
@@ -386,10 +468,6 @@ export default function AiScapePage() {
       restoredArtifacts.push(snapshot.designPlan);
       setLatestDesignPlan(snapshot.designPlan);
       setActiveCity(snapshot.designPlan.city);
-    }
-    if (snapshot.nurseryMap) {
-      restoredArtifacts.push(snapshot.nurseryMap);
-      setLatestNurseryMap(snapshot.nurseryMap);
     }
 
     setMessages((prev) => [
@@ -469,13 +547,14 @@ export default function AiScapePage() {
               Drop your balcony or interior photo
             </p>
             <p className="text-xs text-[#5B635C] mt-1">
-              AI Scape will preserve your railing, floor, and skyline while adding greenery
+              AI Scape will render 3 pictorial landscaping options with plants,
+              pots, decor & costs
             </p>
           </div>
         </div>
       )}
 
-      {/* Top Navigation Bar (Strict 3-Zone Contract) */}
+      {/* Top Navigation Bar */}
       <header className="flex h-16 shrink-0 items-center justify-between border-b border-[#E4DFD4] bg-[#FAF8F4]/95 px-4 sm:px-6 backdrop-blur-sm">
         {/* Zone 1: Brand */}
         <div className="flex items-center gap-2.5">
@@ -508,11 +587,23 @@ export default function AiScapePage() {
             size="sm"
             variant="ghost"
             onClick={() => {
+              setInspectorTab('orders');
+              setMobileInspectorOpen(true);
+            }}
+          >
+            <ClipboardCheck className="h-4 w-4" />
+            <span>Orders ({workOrders.length})</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => {
               setInspectorTab('saved');
               setMobileInspectorOpen(true);
             }}
           >
-            <span>Saved ({savedDesigns.length})</span>
+            <span className="hidden md:inline">Saved ({savedDesigns.length})</span>
           </Button>
           {messages.length > 0 && (
             <Button
@@ -568,22 +659,24 @@ export default function AiScapePage() {
         {/* Left / Main Conversational Canvas */}
         <main className="flex min-h-0 flex-col bg-[#F6F4EE]">
           <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
-            <div className="mx-auto max-w-3xl space-y-6">
+            <div className="mx-auto max-w-4xl space-y-6">
               {messages.length === 0 ? (
                 /* Crisp Editorial Welcome Canvas */
                 <div className="py-4 sm:py-8 space-y-8">
                   <div className="space-y-3">
                     <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#C25E3A]">
-                      Interactive Landscape Canvas
+                      Interactive Landscape Studio
                     </p>
                     <h1 className="font-display text-3xl sm:text-4xl font-medium tracking-tight text-[#181C18] leading-[1.15]">
-                      Turn any balcony or interior corner into a living garden.
+                      See 3 pictorial garden makeovers on your real space, then
+                      book a gardener.
                     </h1>
                     <p className="max-w-2xl text-sm sm:text-base leading-relaxed text-[#525B53]">
-                      Drop a photo to preview greenery and warm lighting with an
-                      interactive before/after slider, generate a localized
-                      plant & budget breakdown for your city, or map verified
-                      nearby nurseries.
+                      Upload your balcony or interior photo to generate 3
+                      pictorial landscaping options rendered directly onto your
+                      space—complete with plants, pots, lighting, and localized
+                      costs. Pick your favorite, pay a booking token, and
+                      dispatch the work order to a local gardening team.
                     </p>
                   </div>
 
@@ -732,6 +825,30 @@ export default function AiScapePage() {
                         {msg.artifacts && msg.artifacts.length > 0 && (
                           <div className="space-y-4 sm:pl-10">
                             {msg.artifacts.map((artifact) => {
+                              if (artifact.type === 'landscape_options') {
+                                return (
+                                  <LandscapeOptionsGallery
+                                    key={artifact.id}
+                                    artifact={artifact}
+                                    isGeneratingMore={isSending}
+                                    onSelectAndFinalize={(option, city) =>
+                                      setFinalizingTarget({ option, city })
+                                    }
+                                    onGenerateMoreOptions={
+                                      handleGenerateMoreOptions
+                                    }
+                                    onInspectOptionBeforeAfter={(ba) => {
+                                      setInspectedBeforeAfter(ba);
+                                      setInspectorTab('studio');
+                                    }}
+                                    onFindNurseries={(city) =>
+                                      void sendMessage(
+                                        `Show me verified plant nurseries near ${city} where I can buy these plants and planters`
+                                      )
+                                    }
+                                  />
+                                );
+                              }
                               if (artifact.type === 'before_after') {
                                 return (
                                   <BeforeAfterSlider
@@ -802,11 +919,11 @@ export default function AiScapePage() {
                 e.preventDefault();
                 void sendMessage();
               }}
-              className="mx-auto max-w-3xl space-y-2.5"
+              className="mx-auto max-w-4xl space-y-2.5"
             >
-              {/* Attached Photo Preview Strip */}
+              {/* Attached Photo Preview Strip with 1-Click 3 Pictorial Options CTA */}
               {pendingUploadDataUrl && (
-                <div className="flex items-center gap-3 rounded-xl border border-[#E4DFD4] bg-white p-2 pr-3">
+                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#E4DFD4] bg-white p-2 pr-3">
                   <img
                     src={pendingUploadDataUrl}
                     alt="Ready to send"
@@ -814,12 +931,29 @@ export default function AiScapePage() {
                   />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-medium text-[#181C18]">
-                      Balcony photo attached
+                      Space photo attached
                     </p>
                     <p className="text-[11px] text-[#6B746C] truncate">
-                      Ask AI Scape to add plants, warm lights, or analyze light & layout
+                      Generate 3 pictorial landscaping options with plants, pots
+                      & costs, or type custom constraints below
                     </p>
                   </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    disabled={isSending}
+                    onClick={() =>
+                      void sendMessage(
+                        inputValue.trim() ||
+                          `Show me 3 distinct pictorial landscaping options for this uploaded photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor items, and scaping costs.`
+                      )
+                    }
+                    className="text-xs shrink-0"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Generate 3 Pictorial Options
+                  </Button>
                   <button
                     type="button"
                     onClick={() => setPendingUploadDataUrl(null)}
@@ -865,8 +999,8 @@ export default function AiScapePage() {
                   }}
                   placeholder={
                     activeImageDataUrl
-                      ? 'Describe greenery, lighting, budget, or ask for nearby nurseries...'
-                      : 'Upload a balcony photo or ask for a localized garden plan & nearby nurseries...'
+                      ? 'Ask for 3 pictorial landscaping options, specify budget/style, or request 3 more options...'
+                      : 'Upload a space photo to see 3 pictorial options, or ask for a garden plan & nearby nurseries...'
                   }
                   className="min-h-[42px] max-h-36 flex-1"
                 />
@@ -894,9 +1028,7 @@ export default function AiScapePage() {
                   <MapPin className="h-3 w-3 text-[#C25E3A]" />
                   {activeCity} · {activeLightCondition}
                 </span>
-                <span>
-                  Drag & drop a photo anywhere · Enter to send
-                </span>
+                <span>Drag & drop a photo anywhere · Enter to send</span>
               </div>
             </form>
           </div>
@@ -912,6 +1044,7 @@ export default function AiScapePage() {
             inspectedBeforeAfter={inspectedBeforeAfter}
             latestDesignPlan={latestDesignPlan}
             savedDesigns={savedDesigns}
+            workOrders={workOrders}
             activeTab={inspectorTab}
             onTabChange={setInspectorTab}
             onCityChange={setActiveCity}
@@ -925,7 +1058,9 @@ export default function AiScapePage() {
             onSaveCurrentDesign={() => handleSaveDesignSnapshot()}
             onLoadSavedDesign={handleRestoreSavedDesign}
             onDeleteSavedDesign={handleDeleteSavedDesign}
+            onInspectWorkOrder={(order) => setViewingWorkOrder(order)}
             onQuickPrompt={(prompt) => void sendMessage(prompt)}
+            isSending={isSending}
           />
         </div>
       </div>
@@ -950,6 +1085,7 @@ export default function AiScapePage() {
               inspectedBeforeAfter={inspectedBeforeAfter}
               latestDesignPlan={latestDesignPlan}
               savedDesigns={savedDesigns}
+              workOrders={workOrders}
               activeTab={inspectorTab}
               onTabChange={setInspectorTab}
               onCityChange={setActiveCity}
@@ -963,13 +1099,33 @@ export default function AiScapePage() {
               onSaveCurrentDesign={() => handleSaveDesignSnapshot()}
               onLoadSavedDesign={handleRestoreSavedDesign}
               onDeleteSavedDesign={handleDeleteSavedDesign}
+              onInspectWorkOrder={(order) => {
+                setMobileInspectorOpen(false);
+                setViewingWorkOrder(order);
+              }}
               onQuickPrompt={(prompt) => {
                 setMobileInspectorOpen(false);
                 void sendMessage(prompt);
               }}
+              isSending={isSending}
             />
           </div>
         </div>
+      )}
+
+      {/* Finalize Selection, Token Deposit Checkout & Gardener Work Order Modal */}
+      {(finalizingTarget || viewingWorkOrder) && (
+        <FinalizeOrderModal
+          option={finalizingTarget?.option ?? null}
+          city={finalizingTarget?.city ?? viewingWorkOrder?.city ?? activeCity}
+          existingOrder={viewingWorkOrder}
+          verifiedNurseries={latestNurseryMap?.nurseries ?? []}
+          onClose={() => {
+            setFinalizingTarget(null);
+            setViewingWorkOrder(null);
+          }}
+          onOrderDispatched={handleOrderDispatched}
+        />
       )}
     </div>
   );

@@ -23,12 +23,55 @@ export interface PlantRecommendation {
 
 export interface CostLineItem {
   item: string;
-  category: 'plant' | 'planter' | 'lighting' | 'soil_care' | 'decor';
+  category: 'plant' | 'planter' | 'lighting' | 'soil_care' | 'decor' | 'labor';
   placement: PlacementZone | 'general';
   quantity: number;
   unitPrice: number;
   totalPrice: number;
   notes?: string;
+}
+
+export interface LandscapeOptionItem {
+  id: string;
+  optionNumber: number;
+  title: string;
+  styleLabel: string;
+  tagline: string;
+  summary: string;
+  beforeImageUrl: string;
+  afterImageUrl?: string;
+  imageError?: string;
+  visualEditPrompt: string;
+  estimatedSetupTime: string;
+  maintenanceLevel: 'Low' | 'Moderate' | 'Lush Care';
+  currencyCode: string;
+  currencySymbol: string;
+  plants: Array<{
+    name: string;
+    placement: PlacementZone;
+    quantity: number;
+    potPairing: string;
+  }>;
+  decorItems: Array<{
+    name: string;
+    category: 'planter' | 'lighting' | 'decor' | 'soil_care';
+    quantity: number;
+  }>;
+  costItems: CostLineItem[];
+  estimatedTotal: number;
+  tokenDepositAmount: number;
+}
+
+export interface LandscapeOptionsArtifact {
+  id: string;
+  type: 'landscape_options';
+  title: string;
+  city: string;
+  lightCondition: string;
+  climateNote: string;
+  userRequestSummary: string;
+  beforeImageUrl: string;
+  options: LandscapeOptionItem[];
 }
 
 export interface DesignPlanArtifact {
@@ -86,12 +129,17 @@ export interface NurseryMapArtifact {
 }
 
 export type ChatArtifact =
+  | LandscapeOptionsArtifact
   | BeforeAfterArtifact
   | DesignPlanArtifact
   | NurseryMapArtifact;
 
 export interface ToolExecutionTrace {
-  name: 'editBalconyImage' | 'generateDesignPlan' | 'findLocalNurseries';
+  name:
+    | 'generateLandscapeOptions'
+    | 'editBalconyImage'
+    | 'generateDesignPlan'
+    | 'findLocalNurseries';
   status: 'success' | 'error';
   summary: string;
 }
@@ -114,7 +162,32 @@ export interface SavedDesignSnapshot {
   city?: string;
   beforeAfter?: BeforeAfterArtifact;
   designPlan?: DesignPlanArtifact;
-  nurseryMap?: NurseryMapArtifact;
+  selectedOption?: LandscapeOptionItem;
+}
+
+export interface DispatchedWorkOrder {
+  orderId: string;
+  status: 'Token Paid — Dispatched to Gardener' | 'Site Visit Scheduled';
+  createdAt: string;
+  city: string;
+  optionTitle: string;
+  styleLabel: string;
+  afterImageUrl?: string;
+  beforeImageUrl?: string;
+  gardenerPartner: string;
+  customerName: string;
+  customerPhone: string;
+  siteAddress: string;
+  preferredDate: string;
+  preferredSlot: string;
+  specialNotes?: string;
+  paymentMethod: 'UPI' | 'Card' | 'NetBanking';
+  currencyCode: string;
+  currencySymbol: string;
+  items: CostLineItem[];
+  totalAmount: number;
+  tokenPaid: number;
+  balanceOnCompletion: number;
 }
 
 export interface ChatHistoryTurn {

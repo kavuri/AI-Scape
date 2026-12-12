@@ -4,6 +4,7 @@ import {
   attachCuratedNurseryTips,
   executeEditBalconyImage,
   executeGenerateDesignPlan,
+  executeGenerateLandscapeOptions,
   formatGeminiError,
   getGeminiClient,
 } from '@/lib/gemini';
@@ -16,7 +17,7 @@ import type {
 } from '@/lib/types';
 
 export const runtime = 'nodejs';
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 interface ChatRequestBody {
   message: string;
@@ -28,17 +29,49 @@ interface ChatRequestBody {
   activeLightCondition?: string;
 }
 
+const generateLandscapeOptionsDeclaration: FunctionDeclaration = {
+  name: 'generateLandscapeOptions',
+  description:
+    'Generates 3 visually distinct pictorial landscaping options rendered directly onto the uploaded space photograph, each complete with recommended plants, pots/planters, decor items, localized scaping cost breakdown, and refundable token deposit for booking a gardener.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      stylePreference: {
+        type: Type.STRING,
+        description:
+          'Desired aesthetic directions, mood, or variety requested by the user (e.g. "3 distinct balcony makeover options", "tropical, modern terracotta, and minimalist zen", or "3 fresh new options different from before").',
+      },
+      lightCondition: {
+        type: Type.STRING,
+        description:
+          'Sunlight exposure such as low-light, medium indirect light, morning sun, or outdoor full sun.',
+      },
+      constraints: {
+        type: Type.STRING,
+        description:
+          'Budget ceiling, no-furniture preference, pet-safe plants, low maintenance, or space notes.',
+      },
+      city: {
+        type: Type.STRING,
+        description:
+          'City and country/region where the user lives so plants, pots, labor, and currency are localized.',
+      },
+    },
+    required: ['stylePreference', 'lightCondition', 'city'],
+  },
+};
+
 const editBalconyImageDeclaration: FunctionDeclaration = {
   name: 'editBalconyImage',
   description:
-    'Edits the user uploaded balcony or interior photograph to add or modify plants, planters, hanging baskets, railings greenery, lighting, or decor while preserving the original balcony structure, railing, floor, and background view.',
+    'Applies a single targeted visual tweak to the uploaded balcony or interior photograph (e.g., adding one specific lighting strip or swapping one planter) while preserving original architecture.',
   parameters: {
     type: Type.OBJECT,
     properties: {
       editInstructions: {
         type: Type.STRING,
         description:
-          'Detailed visual instructions for the greenery, planters, placement zones, and lighting to overlay onto the uploaded photo while keeping original structure intact.',
+          'Detailed visual instructions for the single targeted greenery, planter, or lighting change to render onto the uploaded photo.',
       },
     },
     required: ['editInstructions'],
@@ -48,7 +81,7 @@ const editBalconyImageDeclaration: FunctionDeclaration = {
 const generateDesignPlanDeclaration: FunctionDeclaration = {
   name: 'generateDesignPlan',
   description:
-    'Generates a structured JSON balcony or interior garden design plan with layout ideas, categorized plant recommendations (hanging, railing, floor), and a localized itemized cost table for the user city.',
+    'Generates a text/tabular JSON garden design plan with layout ideas, categorized plant recommendations, and itemized costs ONLY when no space photo is uploaded or when the user explicitly requests a text-only cost plan without pictorial renders.',
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -104,19 +137,21 @@ export async function POST(req: Request) {
     const ai = getGeminiClient();
 
     const systemInstruction = [
-      'You are AI Scape, a warm, authoritative architectural balcony and interior garden designer.',
-      'You help homeowners transform balconies, patios, and indoor corners into thriving regional gardens.',
+      'You are AI Scape, an authoritative architectural balcony and interior landscape designer.',
+      'You help homeowners visualize pictorial landscaping options directly on their space photo, review exact plants, pots, decor, and costs, and finalize a chosen option to book a local gardener.',
       'Available tools:',
-      '1. editBalconyImage(editInstructions): Call whenever the user has provided a photo (active photo available) and asks to visualize, redesign, add plants, add lights, change pots, or iterate on the look of their space.',
-      '2. generateDesignPlan(lightCondition, constraints, city): Call whenever the user asks for plant suggestions, layout plans, itemized costs, or mentions constraints (budget, light level, no furniture, pet-safe, city/region).',
-      '3. findLocalNurseries(locationQuery): Call whenever the user asks where to buy plants, pots, or garden supplies, or asks for nurseries near a neighborhood/landmark/city.',
+      '1. generateLandscapeOptions(stylePreference, lightCondition, constraints, city): PRIMARY DEFAULT TOOL whenever a space photo IS uploaded and the user asks for options, ideas, landscaping designs, makeover concepts, plant/pot/cost suggestions, or uploads a photo asking what to do with the space. It renders 3 visually distinct pictorial edited photos of their exact space along with plants, pots, decor items, and localized scaping costs.',
+      '2. editBalconyImage(editInstructions): Call ONLY when a photo is uploaded and the user asks for one single targeted visual tweak (e.g., "just add fairy lights to the railing") rather than multiple options.',
+      '3. generateDesignPlan(lightCondition, constraints, city): Call ONLY when NO photo is uploaded yet, or when the user explicitly asks for a text-only/tabular plan without visual previews.',
+      '4. findLocalNurseries(locationQuery): Call whenever the user asks where to buy plants, pots, or garden supplies, or asks for nurseries near a neighborhood/landmark/city.',
       '',
-      'Rules:',
-      '- You may call multiple tools in the same turn when the user asks for multiple things (e.g. visualize the balcony AND give a cost breakdown AND show nearby nurseries).',
+      'CRITICAL ROUTING RULES:',
+      '- Whenever an active photo IS uploaded and the user asks for "options", "ideas", "landscaping", "makeover", "decorate", "plants and pots", or "more options", ALWAYS call generateLandscapeOptions — NEVER answer with only generateDesignPlan (tabular text) when a photo is uploaded!',
+      '- You may also combine tools when relevant (e.g. generateLandscapeOptions + findLocalNurseries if the user asks for options AND nearby nurseries).',
       '- Never invent nursery names, ratings, addresses, or coordinates in text — always call findLocalNurseries so real Google Places API data is displayed.',
-      '- If the user asks to edit a photo but no photo has been uploaded yet, politely ask them to drop or select a photo (or try one of the sample balcony photos).',
-      '- Keep conversational text crisp, structured, and helpful because rich interactive artifact cards will render right below your message.',
-      `- Current workspace context: ${body.activeImageBase64 ? 'A balcony/space photo IS uploaded and ready for editBalconyImage.' : 'No photo is uploaded yet.'} Default city hint: ${body.activeCity || 'not specified yet'}. Default light hint: ${body.activeLightCondition || 'not specified yet'}.`,
+      '- If the user asks for pictorial options on their space but no photo has been uploaded yet, politely ask them to upload a photo (or select a sample balcony photo).',
+      '- Keep conversational text crisp (2-3 sentences) because rich interactive pictorial cards, cost breakdowns, and booking flows render directly below your message.',
+      `- Current workspace context: ${body.activeImageBase64 ? 'A space photo IS uploaded and ready for generateLandscapeOptions (3 pictorial options) or editBalconyImage.' : 'No photo is uploaded yet.'} Default city hint: ${body.activeCity || 'Bengaluru, India'}. Default light hint: ${body.activeLightCondition || 'medium indirect light'}.`,
     ].join('\n');
 
     const recentHistory = (body.history || []).slice(-8);
@@ -146,7 +181,7 @@ export async function POST(req: Request) {
     currentParts.push({
       text:
         userMessage ||
-        'Analyze this space and suggest how I can transform it into a lush balcony garden.',
+        'Generate 3 distinct pictorial landscaping options for this uploaded space, including plants, pots, decor items, and localized scaping costs.',
     });
 
     contents.push({
@@ -163,6 +198,7 @@ export async function POST(req: Request) {
         tools: [
           {
             functionDeclarations: [
+              generateLandscapeOptionsDeclaration,
               editBalconyImageDeclaration,
               generateDesignPlanDeclaration,
               findLocalNurseriesDeclaration,
@@ -172,16 +208,75 @@ export async function POST(req: Request) {
       },
     });
 
-    const functionCalls = firstResponse.functionCalls || [];
+    const rawFunctionCalls = firstResponse.functionCalls || [];
     const artifacts: ChatArtifact[] = [];
     const toolTraces: ToolExecutionTrace[] = [];
     let quotaExceeded = false;
+
+    const wantsTextOnly = /\b(text only|table only|no image|without image|no picture)\b/i.test(
+      userMessage
+    );
+    const hasVisualCall = rawFunctionCalls.some(
+      (c) =>
+        c.name === 'generateLandscapeOptions' || c.name === 'editBalconyImage'
+    );
+
+    // Guarantee pictorial 3-option output whenever a photo is uploaded and the model
+    // tried to answer with only a tabular design plan (or no tool call on an options query).
+    const functionCalls =
+      body.activeImageBase64 && body.activeImageDataUrl && !wantsTextOnly && !hasVisualCall
+        ? rawFunctionCalls.some((c) => c.name === 'generateDesignPlan')
+          ? rawFunctionCalls.map((c) =>
+              c.name === 'generateDesignPlan'
+                ? {
+                    ...c,
+                    name: 'generateLandscapeOptions',
+                    args: {
+                      stylePreference:
+                        userMessage ||
+                        '3 distinct pictorial landscaping options tailored to this space',
+                      lightCondition:
+                        (c.args as Record<string, unknown> | undefined)
+                          ?.lightCondition ||
+                        body.activeLightCondition ||
+                        'medium indirect light',
+                      constraints:
+                        (c.args as Record<string, unknown> | undefined)
+                          ?.constraints || userMessage,
+                      city:
+                        (c.args as Record<string, unknown> | undefined)?.city ||
+                        body.activeCity ||
+                        'Bengaluru, India',
+                    },
+                  }
+                : c
+            )
+          : rawFunctionCalls.length === 0 &&
+              /\b(option|idea|landscape|scaping|decor|plant|pot|makeover|design|transform|suggest)\b/i.test(
+                userMessage || 'options'
+              )
+            ? [
+                {
+                  name: 'generateLandscapeOptions',
+                  args: {
+                    stylePreference:
+                      userMessage ||
+                      '3 distinct pictorial landscaping options tailored to this space',
+                    lightCondition:
+                      body.activeLightCondition || 'medium indirect light',
+                    constraints: userMessage,
+                    city: body.activeCity || 'Bengaluru, India',
+                  },
+                },
+              ]
+            : rawFunctionCalls
+        : rawFunctionCalls;
 
     if (functionCalls.length === 0) {
       return NextResponse.json({
         reply:
           firstResponse.text ||
-          'Tell me about your balcony light, city, and budget—or upload a photo to start designing.',
+          'Upload a photo of your balcony or corner to generate 3 pictorial landscaping options with plants, pots, costs, and gardener booking.',
         artifacts: [],
         toolTraces: [],
         quotaExceeded: false,
@@ -198,7 +293,97 @@ export async function POST(req: Request) {
     for (const call of functionCalls) {
       const args = (call.args || {}) as Record<string, unknown>;
 
-      if (call.name === 'editBalconyImage') {
+      if (call.name === 'generateLandscapeOptions') {
+        const stylePreference = String(
+          args.stylePreference ||
+            userMessage ||
+            '3 distinct landscaping styles tailored to this space'
+        );
+        const lightCondition = String(
+          args.lightCondition || body.activeLightCondition || 'medium indirect light'
+        );
+        const constraints = String(args.constraints || userMessage || '');
+        const city = String(args.city || body.activeCity || 'Bengaluru, India');
+
+        if (!body.activeImageBase64 || !body.activeImageDataUrl) {
+          toolTraces.push({
+            name: 'generateLandscapeOptions',
+            status: 'error',
+            summary: 'No space photo uploaded yet for pictorial options.',
+          });
+          functionResponseParts.push({
+            functionResponse: {
+              name: 'generateLandscapeOptions',
+              response: {
+                ok: false,
+                error:
+                  'No space photo is uploaded yet. Ask the user to upload a photo or pick a sample space to generate 3 pictorial landscaping options.',
+              },
+            },
+          });
+          continue;
+        }
+
+        try {
+          const gallery = await executeGenerateLandscapeOptions({
+            imageBase64: body.activeImageBase64,
+            mimeType: body.activeImageMimeType || 'image/jpeg',
+            beforeImageUrl: body.activeImageDataUrl,
+            stylePreference,
+            lightCondition,
+            constraints,
+            city,
+          });
+          const renderedCount = gallery.options.filter(
+            (o) => Boolean(o.afterImageUrl)
+          ).length;
+          artifacts.push(gallery);
+          toolTraces.push({
+            name: 'generateLandscapeOptions',
+            status: renderedCount > 0 ? 'success' : 'error',
+            summary:
+              renderedCount === gallery.options.length
+                ? `Rendered ${renderedCount} pictorial landscaping options with plants, pots & ${gallery.options[0]?.currencyCode || ''} costs`
+                : renderedCount > 0
+                  ? `Rendered ${renderedCount} of ${gallery.options.length} pictorial options (retry available on remaining)`
+                  : 'Designed 3 options, but image rendering hit an error — retry available per card',
+          });
+          functionResponseParts.push({
+            functionResponse: {
+              name: 'generateLandscapeOptions',
+              response: {
+                ok: true,
+                city: gallery.city,
+                renderedImages: renderedCount,
+                options: gallery.options.map((opt) => ({
+                  optionNumber: opt.optionNumber,
+                  title: opt.title,
+                  styleLabel: opt.styleLabel,
+                  estimatedTotal: `${opt.currencySymbol}${opt.estimatedTotal}`,
+                  tokenDeposit: `${opt.currencySymbol}${opt.tokenDepositAmount}`,
+                  imageRendered: Boolean(opt.afterImageUrl),
+                })),
+              },
+            },
+          });
+        } catch (err) {
+          const formatted = formatGeminiError(err);
+          toolTraces.push({
+            name: 'generateLandscapeOptions',
+            status: 'error',
+            summary: formatted.message,
+          });
+          functionResponseParts.push({
+            functionResponse: {
+              name: 'generateLandscapeOptions',
+              response: {
+                ok: false,
+                error: formatted.message,
+              },
+            },
+          });
+        }
+      } else if (call.name === 'editBalconyImage') {
         const editInstructions = String(
           args.editInstructions || userMessage || 'Add lush balcony greenery and warm lighting'
         );
@@ -413,7 +598,7 @@ export async function POST(req: Request) {
         contents: followupContents,
         config: {
           systemInstruction:
-            'Summarize what you just created for the user in 2-3 concise, friendly sentences. Do not repeat entire JSON tables or invent extra nursery names—the interactive visual cards below your message display the full slider, itemized cost table, and Google Map.',
+            'Summarize what you just created for the user in 2-3 concise, friendly sentences. Do not repeat entire tables or invent extra nursery names—the interactive visual cards below display the 3 pictorial options, plants/pots/costs, finalize & token booking flow, before/after slider, and Google Map.',
           temperature: 0.4,
         },
       });

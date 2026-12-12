@@ -2,9 +2,13 @@
 
 import {
   Bookmark,
+  Calendar,
+  CheckCircle2,
+  ClipboardCheck,
   ImagePlus,
   LocateFixed,
   MapPin,
+  Sparkles,
   Sun,
   Trash2,
   X,
@@ -15,8 +19,11 @@ import { BeforeAfterSlider } from '@/components/BeforeAfterSlider';
 import type {
   BeforeAfterArtifact,
   DesignPlanArtifact,
+  DispatchedWorkOrder,
   SavedDesignSnapshot,
 } from '@/lib/types';
+
+export type StudioPanelTab = 'studio' | 'orders' | 'saved';
 
 interface StudioWorkspacePanelProps {
   activeImageDataUrl: string | null;
@@ -26,8 +33,9 @@ interface StudioWorkspacePanelProps {
   inspectedBeforeAfter: BeforeAfterArtifact | null;
   latestDesignPlan: DesignPlanArtifact | null;
   savedDesigns: SavedDesignSnapshot[];
-  activeTab: 'studio' | 'saved';
-  onTabChange: (tab: 'studio' | 'saved') => void;
+  workOrders: DispatchedWorkOrder[];
+  activeTab: StudioPanelTab;
+  onTabChange: (tab: StudioPanelTab) => void;
   onCityChange: (city: string) => void;
   onLightChange: (light: string) => void;
   onDetectGps: () => void;
@@ -36,7 +44,9 @@ interface StudioWorkspacePanelProps {
   onSaveCurrentDesign: () => void;
   onLoadSavedDesign: (snapshot: SavedDesignSnapshot) => void;
   onDeleteSavedDesign: (id: string) => void;
+  onInspectWorkOrder: (order: DispatchedWorkOrder) => void;
   onQuickPrompt: (prompt: string) => void;
+  isSending?: boolean;
 }
 
 const LIGHT_OPTIONS = [
@@ -53,6 +63,7 @@ export function StudioWorkspacePanel({
   inspectedBeforeAfter,
   latestDesignPlan,
   savedDesigns,
+  workOrders,
   activeTab,
   onTabChange,
   onCityChange,
@@ -63,28 +74,41 @@ export function StudioWorkspacePanel({
   onSaveCurrentDesign,
   onLoadSavedDesign,
   onDeleteSavedDesign,
+  onInspectWorkOrder,
   onQuickPrompt,
+  isSending = false,
 }: StudioWorkspacePanelProps) {
   return (
     <aside className="flex h-full flex-col border-l border-[#E4DFD4] bg-[#FAF8F4]">
       {/* Panel Mode Header */}
-      <div className="flex items-center justify-between border-b border-[#E8E3D9] px-5 py-3.5">
-        <div className="flex items-center gap-1 rounded-lg bg-[#EFECE4] p-1">
+      <div className="flex items-center justify-between gap-2 border-b border-[#E8E3D9] px-4 py-3.5">
+        <div className="flex items-center gap-0.5 rounded-lg bg-[#EFECE4] p-1">
           <button
             type="button"
             onClick={() => onTabChange('studio')}
-            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
               activeTab === 'studio'
                 ? 'bg-white text-[#1B3B2B] shadow-xs'
                 : 'text-[#5A635B] hover:text-[#181C18]'
             }`}
           >
-            Site Context
+            Site
+          </button>
+          <button
+            type="button"
+            onClick={() => onTabChange('orders')}
+            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+              activeTab === 'orders'
+                ? 'bg-white text-[#1B3B2B] shadow-xs'
+                : 'text-[#5A635B] hover:text-[#181C18]'
+            }`}
+          >
+            Orders ({workOrders.length})
           </button>
           <button
             type="button"
             onClick={() => onTabChange('saved')}
-            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
               activeTab === 'saved'
                 ? 'bg-white text-[#1B3B2B] shadow-xs'
                 : 'text-[#5A635B] hover:text-[#181C18]'
@@ -135,17 +159,34 @@ export function StudioWorkspacePanel({
                     alt="Active balcony reference"
                     className="aspect-[16/10] w-full object-cover"
                   />
-                  <div className="flex items-center justify-between px-3 py-2 bg-white border-t border-[#EFECE4]">
-                    <span className="text-xs text-[#434B44]">
-                      Ready for visual edits
-                    </span>
-                    <button
+                  <div className="space-y-2 bg-white px-3 py-2.5 border-t border-[#EFECE4]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-[#434B44]">
+                        Ready for pictorial scaping
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onRequestUpload}
+                        className="text-xs font-medium text-[#1B3B2B] hover:underline cursor-pointer"
+                      >
+                        Replace
+                      </button>
+                    </div>
+                    <Button
                       type="button"
-                      onClick={onRequestUpload}
-                      className="text-xs font-medium text-[#1B3B2B] hover:underline cursor-pointer"
+                      size="sm"
+                      variant="primary"
+                      disabled={isSending}
+                      className="w-full text-xs"
+                      onClick={() =>
+                        onQuickPrompt(
+                          `Show me 3 distinct pictorial landscaping options for my uploaded photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor items, and full scaping costs.`
+                        )
+                      }
                     >
-                      Replace
-                    </button>
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Generate 3 Pictorial Options
+                    </Button>
                   </div>
                 </div>
               ) : (
@@ -160,7 +201,7 @@ export function StudioWorkspacePanel({
                       Upload balcony or room photo
                     </p>
                     <p className="text-[11px] text-[#6B746C] mt-0.5">
-                      JPG or PNG — drag anywhere or click to browse
+                      Get 3 pictorial options with plants, pots & costs
                     </p>
                   </div>
                 </button>
@@ -293,6 +334,80 @@ export function StudioWorkspacePanel({
               </section>
             )}
           </>
+        ) : activeTab === 'orders' ? (
+          /* Dispatched Gardener Work Orders */
+          <div className="space-y-3">
+            {workOrders.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-[#D6D0C4] bg-white p-6 text-center space-y-1.5">
+                <ClipboardCheck className="h-5 w-5 text-[#6B746C] mx-auto" />
+                <p className="text-sm font-medium text-[#181C18]">
+                  No gardener orders yet
+                </p>
+                <p className="text-xs text-[#6B746C]">
+                  Select any pictorial option, customize plants and pots, and
+                  pay a booking token to dispatch a gardening team.
+                </p>
+              </div>
+            ) : (
+              workOrders.map((order) => (
+                <div
+                  key={order.orderId}
+                  className="rounded-2xl border border-[#E4DFD4] bg-white overflow-hidden"
+                >
+                  {(order.afterImageUrl || order.beforeImageUrl) && (
+                    <img
+                      src={order.afterImageUrl || order.beforeImageUrl}
+                      alt={order.optionTitle}
+                      className="aspect-[16/9] w-full object-cover border-b border-[#EFECE4]"
+                    />
+                  )}
+                  <div className="p-3.5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1B5E3A]">
+                          <CheckCircle2 className="h-3 w-3" />
+                          {order.orderId}
+                        </span>
+                        <p className="text-sm font-semibold text-[#181C18] mt-0.5">
+                          {order.optionTitle}
+                        </p>
+                        <p className="text-[11px] text-[#6B746C]">
+                          {order.gardenerPartner}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono-tabular text-xs font-semibold text-[#1B3B2B]">
+                          {order.currencySymbol}
+                          {order.totalAmount.toLocaleString()}
+                        </p>
+                        <p className="font-mono-tabular text-[10px] text-[#C25E3A]">
+                          Token: {order.currencySymbol}
+                          {order.tokenPaid.toLocaleString()}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 text-[11px] text-[#525B53]">
+                      <Calendar className="h-3 w-3 text-[#C25E3A]" />
+                      <span>
+                        {order.preferredDate} · {order.preferredSlot}
+                      </span>
+                    </div>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="subtle"
+                      className="w-full text-xs"
+                      onClick={() => onInspectWorkOrder(order)}
+                    >
+                      View Work Order Receipt
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         ) : (
           /* Saved Designs Shelf */
           <div className="space-y-3">

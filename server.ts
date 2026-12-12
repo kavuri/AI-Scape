@@ -262,10 +262,17 @@ const LEGACY_VITE_RECOVERY_SCRIPT = `
 `;
 
 let nextReadyError: unknown = null;
-const nextReady = nextApp.prepare().catch((err) => {
-  nextReadyError = err;
-  console.error('Failed to prepare Next.js app:', err);
-});
+let nextReadyPromise: Promise<void> | null = null;
+
+function ensureNextPrepared(): Promise<void> {
+  if (!nextReadyPromise) {
+    nextReadyPromise = nextApp.prepare().catch((err) => {
+      nextReadyError = err;
+      console.error('Failed to prepare Next.js app:', err);
+    });
+  }
+  return nextReadyPromise;
+}
 
 const httpServer = http.createServer(async (req, res) => {
   const parsedUrl = parse(req.url || '/', true);
@@ -298,7 +305,7 @@ const httpServer = http.createServer(async (req, res) => {
     return;
   }
 
-  await nextReady;
+  await ensureNextPrepared();
   if (nextReadyError) {
     res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Next.js failed to initialize.');
@@ -340,4 +347,7 @@ wss.on('connection', (ws) => {
 
 httpServer.listen(port, hostname, () => {
   console.log(`AI Scape server listening on http://${hostname}:${port}`);
+  setImmediate(() => {
+    void ensureNextPrepared();
+  });
 });
