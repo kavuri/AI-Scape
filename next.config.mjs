@@ -1,6 +1,5 @@
-import type { NextConfig } from 'next';
-
-const dynamicDevOrigins: string[] = [
+/** @type {import('next').NextConfig} */
+const dynamicDevOrigins = [
   '**.run.app',
   '**.googleusercontent.com',
   '**.google.com',
@@ -19,7 +18,7 @@ if (process.env.APP_URL) {
   }
 }
 
-const nextConfig: NextConfig = {
+const nextConfig = {
   allowedDevOrigins: dynamicDevOrigins,
   images: {
     unoptimized: true,

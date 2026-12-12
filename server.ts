@@ -5,25 +5,33 @@ import next from 'next';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 
-const dev = process.env.NODE_ENV !== 'production';
+const dev =
+  process.env.NODE_ENV !== 'production' &&
+  !process.env.K_SERVICE &&
+  process.env.npm_lifecycle_event !== 'start';
+if (!dev) {
+  (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+}
 const hostname = '0.0.0.0';
 const port = Number(process.env.PORT || 3000);
 
 const nextApp = next({ dev, hostname, port });
 const handle = nextApp.getRequestHandler();
 
-// Dedicated v1beta Gemini client for Multimodal Live API
-const liveAi = process.env.GEMINI_API_KEY
-  ? new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
+// Lazily create dedicated v1beta Gemini client for Multimodal Live API
+function getLiveAi(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
       },
-    })
-  : null;
+    },
+  });
+}
 
 interface ClientLiveFrame {
   type: 'init' | 'audio' | 'image' | 'text' | 'stop';
@@ -41,6 +49,7 @@ function sendJson(ws: WebSocket, payload: Record<string, unknown>) {
 }
 
 async function attachGeminiLiveSession(ws: WebSocket) {
+  const liveAi = getLiveAi();
   if (!liveAi) {
     sendJson(ws, {
       type: 'error',
@@ -277,6 +286,13 @@ function ensureNextPrepared(): Promise<void> {
 const httpServer = http.createServer(async (req, res) => {
   const parsedUrl = parse(req.url || '/', true);
   const pathname = parsedUrl.pathname || '/';
+
+  // Fast Cloud Run health/readiness endpoint
+  if (pathname === '/healthz' || pathname === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
 
   // Clean up any legacy Vite PWA Service Worker cached in the user's browser
   if (pathname === '/sw.js' || pathname === '/dev-sw.js') {
