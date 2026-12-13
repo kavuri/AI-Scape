@@ -36,6 +36,7 @@ export interface LandscapeOptionItem {
   optionNumber: number;
   title: string;
   styleLabel: string;
+  layoutFocus?: string;
   tagline: string;
   summary: string;
   beforeImageUrl: string;

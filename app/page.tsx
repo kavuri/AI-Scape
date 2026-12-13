@@ -4,17 +4,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
-  AudioLines,
   CheckCircle2,
   ClipboardCheck,
   ImagePlus,
   Leaf,
   Loader2,
   MapPin,
+  Mic,
   PanelRight,
   RotateCcw,
   Sparkles,
-  Upload,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -24,7 +23,6 @@ import { CostBreakdownTable } from '@/components/CostBreakdownTable';
 import { NurseryMapCard } from '@/components/NurseryMapCard';
 import { LandscapeOptionsGallery } from '@/components/LandscapeOptionsGallery';
 import { FinalizeOrderModal } from '@/components/FinalizeOrderModal';
-import { LiveVoiceDock } from '@/components/LiveVoiceDock';
 import {
   StudioWorkspacePanel,
   type StudioPanelTab,
@@ -52,7 +50,7 @@ const SAMPLE_SPACES = [
     subtitle: 'Compact concrete railing & tiled floor',
     imagePath: '/images/sample_balcony_before_1796476649148.jpg',
     defaultPrompt:
-      'Show me 3 pictorial landscaping options for this balcony with plants, pots, lighting, decor, and full scaping costs.',
+      'Show me 9 pictorial landscaping layout options at once for this balcony with plants, pots, decor materials, and itemized scaping costs.',
   },
   {
     id: 'courtyard',
@@ -60,15 +58,15 @@ const SAMPLE_SPACES = [
     subtitle: 'Partial shade stone patio wall',
     imagePath: '/images/sample_courtyard_before_1796476650586.jpg',
     defaultPrompt:
-      'Give me 3 pictorial garden makeover options for this courtyard with layered plants, planters, decor, and localized costs.',
+      'Give me 9 distinct pictorial garden layout options at once for this courtyard with layered plants, planters, decor, and itemized costs.',
   },
 ];
 
 const QUICK_STARTERS = [
   {
-    title: '3 Pictorial Space Options',
+    title: '9 Pictorial Layout Options',
     prompt:
-      'Show me 3 distinct pictorial landscaping options for this balcony with recommended plants, pots, decor items, and scaping costs.',
+      'Show me 9 distinct pictorial landscaping layout options at once for this balcony with recommended plants, pots, decor materials, and itemized scaping costs.',
     requiresPhoto: true,
   },
   {
@@ -101,6 +99,19 @@ async function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
+async function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Could not encode recorded audio.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 async function urlToDataUrl(url: string): Promise<string> {
   const res = await fetch(url);
   if (!res.ok) {
@@ -129,8 +140,6 @@ export default function AiScapePage() {
   const [locatingGps, setLocatingGps] = useState(false);
 
   // Studio UI states
-  const [dragActive, setDragActive] = useState(false);
-  const [voiceOpen, setVoiceOpen] = useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<StudioPanelTab>('studio');
 
@@ -153,8 +162,20 @@ export default function AiScapePage() {
   const [viewingWorkOrder, setViewingWorkOrder] =
     useState<DispatchedWorkOrder | null>(null);
 
+  // Press-and-hold voice dictation state
+  const [dictationState, setDictationState] = useState<
+    'idle' | 'recording' | 'transcribing'
+  >('idle');
+  const [dictationError, setDictationError] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomAnchorRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const holdingMicRef = useRef(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordStartAtRef = useRef<number>(0);
 
   useEffect(() => {
     try {
@@ -197,7 +218,198 @@ export default function AiScapePage() {
 
   useEffect(() => {
     bottomAnchorRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isSending]);
+  }, [messages.length, isSending]);
+
+  const stopDictationAndTranscribe = useCallback(() => {
+    holdingMicRef.current = false;
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // ignore stop errors
+      }
+    } else {
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
+      }
+      setDictationState((prev) => (prev === 'recording' ? 'idle' : prev));
+    }
+  }, []);
+
+  const startDictation = useCallback(async () => {
+    if (
+      isSending ||
+      dictationState === 'transcribing' ||
+      holdingMicRef.current
+    ) {
+      return;
+    }
+
+    setDictationError(null);
+    holdingMicRef.current = true;
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      holdingMicRef.current = false;
+      setDictationError('Voice dictation is not supported in this browser.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+        },
+      });
+
+      // If user already released before permission/stream resolved
+      if (!holdingMicRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        setDictationError('Hold the mic button while speaking, then release.');
+        return;
+      }
+
+      micStreamRef.current = stream;
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const chosenType =
+        preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+
+      const recorder = chosenType
+        ? new MediaRecorder(stream, { mimeType: chosenType })
+        : new MediaRecorder(stream);
+
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      recordStartAtRef.current = Date.now();
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
+        mediaRecorderRef.current = null;
+
+        const durationMs = Date.now() - recordStartAtRef.current;
+        const blobType = recorder.mimeType || chosenType || 'audio/webm';
+        const audioBlob = new Blob(audioChunksRef.current, { type: blobType });
+        audioChunksRef.current = [];
+
+        if (durationMs < 250 || audioBlob.size < 400) {
+          setDictationState('idle');
+          setDictationError(
+            'Hold the mic button while speaking, then release.'
+          );
+          return;
+        }
+
+        void (async () => {
+          setDictationState('transcribing');
+          try {
+            const audioBase64 = await blobToBase64(audioBlob);
+            const res = await fetch('/api/transcribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioBase64,
+                mimeType: blobType,
+              }),
+            });
+
+            const payload = (await res.json().catch(() => ({}))) as {
+              text?: string;
+              error?: string;
+            };
+
+            if (!res.ok) {
+              setDictationError(
+                payload.error || 'Could not transcribe spoken audio.'
+              );
+              return;
+            }
+
+            const spoken = (payload.text || '').trim();
+            if (!spoken) {
+              setDictationError(
+                'No speech detected. Hold the mic button and speak clearly.'
+              );
+              return;
+            }
+
+            setInputValue((prev) =>
+              prev.trim() ? `${prev.trim()} ${spoken}` : spoken
+            );
+            requestAnimationFrame(() => {
+              textareaRef.current?.focus();
+            });
+          } catch {
+            setDictationError('Network error while transcribing voice.');
+          } finally {
+            setDictationState('idle');
+          }
+        })();
+      };
+
+      recorder.start();
+      setDictationState('recording');
+    } catch {
+      holdingMicRef.current = false;
+      setDictationState('idle');
+      setDictationError(
+        'Microphone access was denied. Allow mic permission to dictate.'
+      );
+    }
+  }, [dictationState, isSending]);
+
+  useEffect(() => {
+    const handleGlobalRelease = () => {
+      if (holdingMicRef.current) {
+        stopDictationAndTranscribe();
+      }
+    };
+    window.addEventListener('pointerup', handleGlobalRelease);
+    window.addEventListener('pointercancel', handleGlobalRelease);
+    return () => {
+      window.removeEventListener('pointerup', handleGlobalRelease);
+      window.removeEventListener('pointercancel', handleGlobalRelease);
+    };
+  }, [stopDictationAndTranscribe]);
+
+  useEffect(() => {
+    return () => {
+      holdingMicRef.current = false;
+      try {
+        if (
+          mediaRecorderRef.current &&
+          mediaRecorderRef.current.state !== 'inactive'
+        ) {
+          mediaRecorderRef.current.stop();
+        }
+      } catch {
+        // ignore
+      }
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
+      }
+    };
+  }, []);
 
   const handleFileSelection = useCallback(async (file: File) => {
     if (!file.type.startsWith('image/')) return;
@@ -252,7 +464,7 @@ export default function AiScapePage() {
         role: 'user',
         content:
           text ||
-          'Generate 3 distinct pictorial landscaping options for this photo with plants, pots, decor items, and scaping costs.',
+          'Generate 9 distinct pictorial landscaping options at once for this photo with plants, pots, decor items, and scaping costs.',
         imageUrl: pendingUploadDataUrl || overrideImageDataUrl || undefined,
         createdAt: new Date().toISOString(),
       };
@@ -277,7 +489,7 @@ export default function AiScapePage() {
         setLoadingStage('Searching verified local nurseries via Google Places...');
       } else if (imageForTurn) {
         setLoadingStage(
-          'Rendering 3 pictorial landscaping options with plants, pots & localized costs...'
+          'Rendering all 9 pictorial layout options for your space...'
         );
       } else {
         setLoadingStage('Drafting localized planting plan & cost breakdown...');
@@ -399,16 +611,23 @@ export default function AiScapePage() {
     ]
   );
 
-  const handleGenerateMoreOptions = useCallback(
-    (gallery: LandscapeOptionsArtifact) => {
-      const priorStyles = gallery.options
-        .map((o) => `${o.styleLabel} (${o.title})`)
-        .join(', ');
-      void sendMessage(
-        `Generate 3 fresh, visually distinct pictorial landscaping options for my uploaded photo in ${gallery.city} (${gallery.lightCondition}). Make them clearly different from these earlier options: ${priorStyles}. Include plants, pots, decor items, and scaping costs.`
+  const handleUpdateGalleryOptions = useCallback(
+    (artifactId: string, updatedOptions: LandscapeOptionItem[]) => {
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (!m.artifacts?.length) return m;
+          return {
+            ...m,
+            artifacts: m.artifacts.map((art) =>
+              art.id === artifactId && art.type === 'landscape_options'
+                ? { ...art, options: updatedOptions.slice(0, 9) }
+                : art
+            ),
+          };
+        })
       );
     },
-    [sendMessage]
+    []
   );
 
   const handleOrderDispatched = useCallback(
@@ -499,33 +718,9 @@ export default function AiScapePage() {
     setPendingUploadDataUrl(null);
   };
 
-  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setDragActive(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      await handleFileSelection(file);
-    }
-  };
-
-  const parsedActiveForVoice = activeImageDataUrl
-    ? parseDataUrl(activeImageDataUrl)
-    : null;
-
   return (
-    <div
-      className="flex h-screen flex-col overflow-hidden bg-[#F6F4EE]"
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!dragActive) setDragActive(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-        setDragActive(false);
-      }}
-      onDrop={handleDrop}
-    >
-      {/* Hidden File Input */}
+    <div className="flex h-screen flex-col overflow-hidden bg-[#F6F4EE]">
+      {/* Hidden File Input (Single Upload Entry at Top-Right) */}
       <input
         ref={fileInputRef}
         type="file"
@@ -537,22 +732,6 @@ export default function AiScapePage() {
           e.target.value = '';
         }}
       />
-
-      {/* Drag-and-Drop Overlay */}
-      {dragActive && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#1B3B2B]/20 backdrop-blur-[2px] p-6">
-          <div className="rounded-3xl border-2 border-dashed border-[#1B3B2B] bg-[#FAF8F4] px-10 py-8 text-center shadow-xl">
-            <Upload className="h-8 w-8 text-[#1B3B2B] mx-auto mb-3" />
-            <p className="font-display text-xl font-medium text-[#181C18]">
-              Drop your balcony or interior photo
-            </p>
-            <p className="text-xs text-[#5B635C] mt-1">
-              AI Scape will render 3 pictorial landscaping options with plants,
-              pots, decor & costs
-            </p>
-          </div>
-        </div>
-      )}
 
       {/* Top Navigation Bar */}
       <header className="flex h-16 shrink-0 items-center justify-between border-b border-[#E4DFD4] bg-[#FAF8F4]/95 px-4 sm:px-6 backdrop-blur-sm">
@@ -573,15 +752,6 @@ export default function AiScapePage() {
 
         {/* Zone 2: Primary Navigation Actions */}
         <nav className="flex items-center gap-1 sm:gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant={voiceOpen ? 'accent' : 'ghost'}
-            onClick={() => setVoiceOpen((o) => !o)}
-          >
-            <AudioLines className="h-4 w-4" />
-            <span className="hidden sm:inline">Voice Studio</span>
-          </Button>
           <Button
             type="button"
             size="sm"
@@ -619,16 +789,17 @@ export default function AiScapePage() {
           )}
         </nav>
 
-        {/* Zone 3: Single Primary CTA (+ mobile panel toggle) */}
+        {/* Zone 3: Single Top-Right Photo Upload CTA (+ mobile panel toggle) */}
         <div className="flex items-center gap-2">
           <Button
             type="button"
             size="sm"
             variant="primary"
             onClick={() => fileInputRef.current?.click()}
+            className="whitespace-nowrap"
           >
             <ImagePlus className="h-4 w-4" />
-            <span className="hidden sm:inline">Upload Photo</span>
+            <span>Upload Photo</span>
           </Button>
           <Button
             type="button"
@@ -642,17 +813,6 @@ export default function AiScapePage() {
           </Button>
         </div>
       </header>
-
-      {/* Gemini Multimodal Live API Voice Fine-Tuning Bar */}
-      <LiveVoiceDock
-        open={voiceOpen}
-        onClose={() => setVoiceOpen(false)}
-        activeCity={activeCity}
-        activeLightCondition={activeLightCondition}
-        activeImageBase64={parsedActiveForVoice?.base64}
-        activeImageMimeType={parsedActiveForVoice?.mimeType}
-        onApplyVoiceNotes={(prompt) => void sendMessage(prompt)}
-      />
 
       {/* Split-Screen Studio Body */}
       <div className="grid flex-1 min-h-0 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -668,15 +828,14 @@ export default function AiScapePage() {
                       Interactive Landscape Studio
                     </p>
                     <h1 className="font-display text-3xl sm:text-4xl font-medium tracking-tight text-[#181C18] leading-[1.15]">
-                      See 3 pictorial garden makeovers on your real space, then
-                      book a gardener.
+                      Compare pictorial layout options on your space, then pick
+                      a design you love.
                     </h1>
                     <p className="max-w-2xl text-sm sm:text-base leading-relaxed text-[#525B53]">
-                      Upload your balcony or interior photo to generate 3
-                      pictorial landscaping options rendered directly onto your
-                      space—complete with plants, pots, lighting, and localized
-                      costs. Pick your favorite, pay a booking token, and
-                      dispatch the work order to a local gardening team.
+                      Use Upload Photo at the top-right to generate all 9
+                      distinct spatial layouts at once—then browse freely across
+                      sets of 3 with zero wait. Click any design to scroll to its
+                      enlarged picture, materials, and itemized costs.
                     </p>
                   </div>
 
@@ -684,15 +843,8 @@ export default function AiScapePage() {
                   <section className="space-y-2.5">
                     <div className="flex items-center justify-between">
                       <h2 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
-                        Start With a Space Photo
+                        Start With a Sample Space
                       </h2>
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="text-xs font-medium text-[#1B3B2B] hover:underline cursor-pointer"
-                      >
-                        Or upload your own →
-                      </button>
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
                       {SAMPLE_SPACES.map((sample) => (
@@ -830,12 +982,11 @@ export default function AiScapePage() {
                                   <LandscapeOptionsGallery
                                     key={artifact.id}
                                     artifact={artifact}
-                                    isGeneratingMore={isSending}
                                     onSelectAndFinalize={(option, city) =>
                                       setFinalizingTarget({ option, city })
                                     }
-                                    onGenerateMoreOptions={
-                                      handleGenerateMoreOptions
+                                    onOptionsUpdated={
+                                      handleUpdateGalleryOptions
                                     }
                                     onInspectOptionBeforeAfter={(ba) => {
                                       setInspectedBeforeAfter(ba);
@@ -921,7 +1072,7 @@ export default function AiScapePage() {
               }}
               className="mx-auto max-w-4xl space-y-2.5"
             >
-              {/* Attached Photo Preview Strip with 1-Click 3 Pictorial Options CTA */}
+              {/* Attached Photo Preview Strip with 1-Click 9 Pictorial Options CTA */}
               {pendingUploadDataUrl && (
                 <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#E4DFD4] bg-white p-2 pr-3">
                   <img
@@ -934,8 +1085,8 @@ export default function AiScapePage() {
                       Space photo attached
                     </p>
                     <p className="text-[11px] text-[#6B746C] truncate">
-                      Generate 3 pictorial landscaping options with plants, pots
-                      & costs, or type custom constraints below
+                      Generate all 9 pictorial layout options at once, or add
+                      custom preferences below
                     </p>
                   </div>
                   <Button
@@ -946,13 +1097,13 @@ export default function AiScapePage() {
                     onClick={() =>
                       void sendMessage(
                         inputValue.trim() ||
-                          `Show me 3 distinct pictorial landscaping options for this uploaded photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor items, and scaping costs.`
+                          `Show me 9 distinct pictorial landscaping layout options at once for this uploaded photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor materials, and itemized scaping costs.`
                       )
                     }
-                    className="text-xs shrink-0"
+                    className="text-xs shrink-0 whitespace-nowrap"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    Generate 3 Pictorial Options
+                    Generate 9 Layout Options
                   </Button>
                   <button
                     type="button"
@@ -965,29 +1116,89 @@ export default function AiScapePage() {
                 </div>
               )}
 
+              {/* Voice Dictation Status / Error Strip */}
+              {(dictationState !== 'idle' || dictationError) && (
+                <div
+                  className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                    dictationError
+                      ? 'border-red-200 bg-red-50 text-red-900'
+                      : dictationState === 'recording'
+                        ? 'border-[#C25E3A] bg-[#FDF4F0] text-[#8F3E21]'
+                        : 'border-[#D8E2DA] bg-[#F2F6F3] text-[#1B3B2B]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {dictationState === 'recording' ? (
+                      <Mic className="h-3.5 w-3.5 shrink-0 animate-pulse text-[#C25E3A]" />
+                    ) : dictationState === 'transcribing' ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                    ) : (
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="truncate font-medium">
+                      {dictationState === 'recording'
+                        ? 'Listening... keep holding while speaking, release to insert text'
+                        : dictationState === 'transcribing'
+                          ? 'Transcribing speech into chat box...'
+                          : dictationError}
+                    </span>
+                  </div>
+                  {dictationError && (
+                    <button
+                      type="button"
+                      onClick={() => setDictationError(null)}
+                      className="rounded p-0.5 hover:bg-red-100 cursor-pointer"
+                      aria-label="Dismiss voice notice"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-end gap-2">
-                <div className="flex items-center gap-1 pb-0.5">
+                <div className="flex items-center pb-0.5">
                   <Button
                     type="button"
                     size="icon"
-                    variant="outline"
-                    onClick={() => fileInputRef.current?.click()}
-                    title="Upload balcony or interior photo"
+                    variant={dictationState === 'recording' ? 'accent' : 'outline'}
+                    disabled={isSending || dictationState === 'transcribing'}
+                    onPointerDown={(e) => {
+                      if (e.pointerType === 'mouse' && e.button !== 0) return;
+                      e.preventDefault();
+                      void startDictation();
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                        e.preventDefault();
+                        void startDictation();
+                      }
+                    }}
+                    onKeyUp={(e) => {
+                      if (e.key === ' ' || e.key === 'Enter') {
+                        e.preventDefault();
+                        stopDictationAndTranscribe();
+                      }
+                    }}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className={`select-none touch-none transition-transform ${
+                      dictationState === 'recording'
+                        ? 'scale-105 ring-2 ring-[#C25E3A]/35'
+                        : ''
+                    }`}
+                    title="Press and hold to dictate into chat box"
+                    aria-label="Hold to dictate message"
                   >
-                    <ImagePlus className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant={voiceOpen ? 'accent' : 'outline'}
-                    onClick={() => setVoiceOpen((o) => !o)}
-                    title="Open Gemini Live Voice Fine-Tuning Studio"
-                  >
-                    <AudioLines className="h-4 w-4" />
+                    {dictationState === 'transcribing' ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Mic className="h-4 w-4" />
+                    )}
                   </Button>
                 </div>
 
                 <Textarea
+                  ref={textareaRef}
                   rows={1}
                   value={inputValue}
                   onChange={(e) => setInputValue(e.target.value)}
@@ -999,8 +1210,8 @@ export default function AiScapePage() {
                   }}
                   placeholder={
                     activeImageDataUrl
-                      ? 'Ask for 3 pictorial landscaping options, specify budget/style, or request 3 more options...'
-                      : 'Upload a space photo to see 3 pictorial options, or ask for a garden plan & nearby nurseries...'
+                      ? 'Ask for 9 layout options, describe a style you like, or hold mic to dictate...'
+                      : 'Click Upload Photo at top-right to generate 9 layout options, or hold mic to dictate...'
                   }
                   className="min-h-[42px] max-h-36 flex-1"
                 />
@@ -1028,7 +1239,9 @@ export default function AiScapePage() {
                   <MapPin className="h-3 w-3 text-[#C25E3A]" />
                   {activeCity} · {activeLightCondition}
                 </span>
-                <span>Drag & drop a photo anywhere · Enter to send</span>
+                <span>
+                  Hold mic to dictate · Enter to send
+                </span>
               </div>
             </form>
           </div>
@@ -1050,7 +1263,6 @@ export default function AiScapePage() {
             onCityChange={setActiveCity}
             onLightChange={setActiveLightCondition}
             onDetectGps={handleDetectGps}
-            onRequestUpload={() => fileInputRef.current?.click()}
             onClearImage={() => {
               setActiveImageDataUrl(null);
               setPendingUploadDataUrl(null);
@@ -1091,7 +1303,6 @@ export default function AiScapePage() {
               onCityChange={setActiveCity}
               onLightChange={setActiveLightCondition}
               onDetectGps={handleDetectGps}
-              onRequestUpload={() => fileInputRef.current?.click()}
               onClearImage={() => {
                 setActiveImageDataUrl(null);
                 setPendingUploadDataUrl(null);

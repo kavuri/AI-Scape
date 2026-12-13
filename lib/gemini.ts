@@ -30,6 +30,24 @@ export function getGeminiClient(): GoogleGenAI {
   });
 }
 
+export function getGeminiBetaClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      'GEMINI_API_KEY is not configured. Please set GEMINI_API_KEY in Settings > Secrets or .env.local.'
+    );
+  }
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
 export function formatGeminiError(err: unknown): {
   message: string;
   status: number;
@@ -102,7 +120,7 @@ export async function renderEditedSpacePhoto(params: {
     .join('\n');
 
   let response;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       response = await ai.models.generateContent({
         model: IMAGE_EDIT_MODEL,
@@ -126,8 +144,8 @@ export async function renderEditedSpacePhoto(params: {
         msg.includes('503') ||
         msg.includes('resource_exhausted') ||
         msg.includes('unavailable');
-      if (attempt === 0 && isTransient) {
-        await new Promise((resolve) => setTimeout(resolve, 2200));
+      if (attempt < 2 && isTransient) {
+        await new Promise((resolve) => setTimeout(resolve, 1600 * (attempt + 1)));
         continue;
       }
       throw err;
@@ -199,7 +217,7 @@ const threeOptionsPlanSchema: Schema = {
   properties: {
     galleryTitle: {
       type: Type.STRING,
-      description: 'Short editorial heading for the 3 pictorial options',
+      description: 'Short editorial heading for the pictorial layout options',
     },
     climateNote: {
       type: Type.STRING,
@@ -215,27 +233,34 @@ const threeOptionsPlanSchema: Schema = {
     },
     options: {
       type: Type.ARRAY,
-      description: 'Exactly 3 visually distinct landscaping concepts for the uploaded photo',
+      description: 'Visually and spatially distinct landscaping layout concepts for the uploaded photo',
       items: {
         type: Type.OBJECT,
         properties: {
-          title: { type: Type.STRING, description: 'Memorable concept name' },
+          title: {
+            type: Type.STRING,
+            description: 'Memorable layout concept name (never mention price tiers like Low, Medium, High, Budget, or Luxury)',
+          },
           styleLabel: {
             type: Type.STRING,
-            description: '2-3 word style label, e.g. Lush Tropical, Terracotta Modern, Zen Minimal',
+            description: '2-3 word style label, e.g. Lush Tropical, Terracotta Courtyard, Zen Minimal',
+          },
+          layoutFocus: {
+            type: Type.STRING,
+            description: 'Short 2-4 word spatial arrangement descriptor, e.g. Vertical Railing Cascade, Tiered Corner Cluster, Linear Perimeter Frame',
           },
           tagline: {
             type: Type.STRING,
-            description: 'Short 1-sentence appeal of this look',
+            description: 'Short 1-sentence spatial and botanical appeal of this layout',
           },
           summary: {
             type: Type.STRING,
-            description: '2-sentence architectural summary of plants, pots, decor, and layout',
+            description: '2-sentence architectural summary of layout geometry, plants, pots, and decor',
           },
           visualEditPrompt: {
             type: Type.STRING,
             description:
-              'Rich, concrete visual editing instructions describing exact plants, hanging baskets, railing boxes, floor planters, pots/materials, tiles/mats, and lighting to render directly into the uploaded photo so this option looks clearly distinct from the other two options.',
+              'Rich, concrete visual editing instructions describing exact spatial placement, plants, hanging baskets, railing boxes, floor planters, pot materials, tiles/mats, and lighting to render directly into the uploaded photo so this layout looks unmistakably distinct from every other option.',
           },
           estimatedSetupTime: {
             type: Type.STRING,
@@ -301,6 +326,7 @@ const threeOptionsPlanSchema: Schema = {
         required: [
           'title',
           'styleLabel',
+          'layoutFocus',
           'tagline',
           'summary',
           'visualEditPrompt',
@@ -324,6 +350,7 @@ interface RawThreeOptionsResponse {
   options: Array<{
     title: string;
     styleLabel: string;
+    layoutFocus?: string;
     tagline: string;
     summary: string;
     visualEditPrompt: string;
@@ -352,9 +379,34 @@ function computeTokenDeposit(total: number, currencyCode: string): number {
   return Math.max(15, Math.min(total, rounded || 15));
 }
 
+async function mapSettledWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let cursor = 0;
+
+  async function runWorker() {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      try {
+        const value = await worker(items[idx], idx);
+        results[idx] = { status: 'fulfilled', value };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
+    }
+  }
+
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
 /**
- * Generates 3 distinct pictorial landscaping options (each with an AI-edited photo of the user's space,
- * plant list, pots & decor items, localized itemized cost breakdown, and refundable token deposit).
+ * Generates all 9 distinct pictorial landscaping layout options in one batch (each with an AI-edited
+ * photo of the user's space, plant/material list, localized itemized cost breakdown, and token deposit).
  */
 export async function executeGenerateLandscapeOptions(params: {
   imageBase64: string;
@@ -364,24 +416,44 @@ export async function executeGenerateLandscapeOptions(params: {
   lightCondition: string;
   constraints: string;
   city: string;
+  count?: number;
+  startOptionNumber?: number;
+  existingLayouts?: Array<{ title: string; styleLabel: string; layoutFocus?: string }>;
 }): Promise<LandscapeOptionsArtifact> {
   const ai = getGeminiClient();
+  const requestedCount = Math.min(9, Math.max(1, params.count ?? 9));
+  const startOptionNumber = Math.max(1, params.startOptionNumber ?? 1);
+  const priorDesigns = params.existingLayouts || [];
+
+  const priorText =
+    priorDesigns.length > 0
+      ? `Previously generated layouts to AVOID repeating (create fresh spatial arrangements, materials, and plant palettes unlike any of these):\n${priorDesigns
+          .map(
+            (d, i) =>
+              `- #${i + 1}: ${d.title} (${d.styleLabel}${d.layoutFocus ? ` — ${d.layoutFocus}` : ''})`
+          )
+          .join('\n')}`
+      : '';
 
   const planningPrompt = [
     'Analyze the uploaded photograph of the customer space carefully (railing/wall structure, floor space, vertical height, and daylight).',
-    'Create EXACTLY 3 visually distinct, realistic landscaping options tailored to this exact space.',
+    `Create EXACTLY ${requestedCount} visually and spatially distinct landscaping layout option${requestedCount === 1 ? '' : 's'} tailored to this exact space in one JSON array.`,
     `City / Region: ${params.city}`,
     `Light Condition: ${params.lightCondition}`,
     `User Style / Request: ${params.stylePreference}`,
     `Additional Constraints: ${params.constraints || 'None specified'}`,
+    priorText,
     '',
-    'Requirements for the 3 options:',
-    '1. Make the 3 options clearly different in visual atmosphere, pot material, plant density, and price tier (e.g. Option 1: Accessible / Clean & Airy, Option 2: Lush Signature Canopy, Option 3: Premium Architectural / Evening Glow — all honoring any specific style or constraints the user requested).',
-    '2. Recommend ONLY regionally suitable plants that thrive in the stated city climate and light condition.',
-    '3. Include specific pots, hanging baskets, railing planters, floor mats/deck tiles, trellises, warm lights, potting soil, and gardener installation/setup labor in costItems.',
-    '4. Localize currencyCode, currencySymbol, and realistic local nursery + gardener installation prices for the user city.',
-    '5. Write vivid, concrete visualEditPrompt instructions for each option so the photo editor generates 3 unmistakably distinct after-photos of the exact uploaded space.',
-  ].join('\n');
+    `Requirements for the ${requestedCount} layout option${requestedCount === 1 ? '' : 's'}:`,
+    '1. DO NOT organize, name, or differentiate options as low-cost, medium-cost, or high-cost tiers (never use words like "Budget", "Low Cost", "Mid-Tier", "Economy", "Premium", or "Luxury" in titles or labels). Instead, vary the SPATIAL LAYOUT and aesthetic direction across all 9 concepts—such as vertical railing cascades with open floor, tiered corner sanctuaries, asymmetric perimeter frames, sculptural specimen groupings, herb & trellis walls, stepped timber/stone borders, Mediterranean terracotta rows, hanging macramé canopies, and warm lantern evening nooks.',
+    '2. Keep each option concise and crisp (3-4 plant entries, 2-3 decor entries, 5-6 costItems) so all 9 options fit cleanly and completely in the JSON response.',
+    '3. Recommend ONLY regionally suitable plants that thrive in the stated city climate and light condition.',
+    '4. Include specific pots, hanging baskets, railing planters, floor mats/deck tiles, trellises, warm lights, potting soil, and gardener installation/setup labor in costItems.',
+    '5. Localize currencyCode, currencySymbol, and realistic local nursery + gardener installation prices for the user city.',
+    '6. Write vivid, concrete 2-sentence visualEditPrompt instructions for each option so the photo editor generates 9 unmistakably distinct after-photos of the exact uploaded space.',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const planRes = await ai.models.generateContent({
     model: TEXT_MODEL,
@@ -397,33 +469,34 @@ export async function executeGenerateLandscapeOptions(params: {
     config: {
       responseMimeType: 'application/json',
       responseSchema: threeOptionsPlanSchema,
-      temperature: 0.6,
+      temperature: 0.65,
     },
   });
 
   if (!planRes.text) {
-    throw new Error('Gemini did not return landscaping option concepts.');
+    throw new Error('Gemini did not return landscaping layout concepts.');
   }
 
   const parsed = JSON.parse(planRes.text) as RawThreeOptionsResponse;
   const currencyCode = parsed.currencyCode || 'INR';
   const currencySymbol = parsed.currencySymbol || '₹';
-  const rawOptions = (parsed.options || []).slice(0, 3);
+  const rawOptions = (parsed.options || []).slice(0, requestedCount);
 
   if (rawOptions.length === 0) {
-    throw new Error('Could not generate landscaping concepts for this space.');
+    throw new Error('Could not generate landscaping layout concepts for this space.');
   }
 
-  // Render all 3 pictorial options in parallel against the user's uploaded photograph
-  const renderSettled = await Promise.allSettled(
-    rawOptions.map((opt) =>
+  // Render all 9 pictorial options with controlled concurrency against the user's uploaded photograph
+  const renderSettled = await mapSettledWithConcurrency(
+    rawOptions,
+    4,
+    (opt) =>
       renderEditedSpacePhoto({
         imageBase64: params.imageBase64,
         mimeType: params.mimeType,
         editInstructions: opt.visualEditPrompt,
-        styleLabel: opt.styleLabel,
+        styleLabel: `${opt.styleLabel}${opt.layoutFocus ? ` · ${opt.layoutFocus}` : ''}`,
       })
-    )
   );
 
   const options: LandscapeOptionItem[] = rawOptions.map((opt, idx) => {
@@ -454,11 +527,14 @@ export async function executeGenerateLandscapeOptions(params: {
       imageError = formatGeminiError(renderResult.reason).message;
     }
 
+    const optionNumber = startOptionNumber + idx;
+
     return {
-      id: `opt-${Date.now()}-${idx + 1}-${Math.random().toString(36).slice(2, 6)}`,
-      optionNumber: idx + 1,
-      title: opt.title || `Landscape Option ${idx + 1}`,
+      id: `opt-${Date.now()}-${optionNumber}-${Math.random().toString(36).slice(2, 6)}`,
+      optionNumber,
+      title: opt.title || `Layout Concept ${optionNumber}`,
       styleLabel: opt.styleLabel || 'Custom Scape',
+      layoutFocus: opt.layoutFocus || 'Spatial Arrangement',
       tagline: opt.tagline || '',
       summary: opt.summary || '',
       beforeImageUrl: params.beforeImageUrl,
@@ -480,7 +556,7 @@ export async function executeGenerateLandscapeOptions(params: {
   return {
     id: `gallery-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     type: 'landscape_options',
-    title: parsed.galleryTitle || `3 Landscaping Options for ${params.city}`,
+    title: parsed.galleryTitle || `Landscaping Layouts for ${params.city}`,
     city: params.city,
     lightCondition: params.lightCondition,
     climateNote: parsed.climateNote || '',

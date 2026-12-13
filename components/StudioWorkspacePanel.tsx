@@ -5,7 +5,6 @@ import {
   Calendar,
   CheckCircle2,
   ClipboardCheck,
-  ImagePlus,
   LocateFixed,
   MapPin,
   Sparkles,
@@ -39,7 +38,6 @@ interface StudioWorkspacePanelProps {
   onCityChange: (city: string) => void;
   onLightChange: (light: string) => void;
   onDetectGps: () => void;
-  onRequestUpload: () => void;
   onClearImage: () => void;
   onSaveCurrentDesign: () => void;
   onLoadSavedDesign: (snapshot: SavedDesignSnapshot) => void;
@@ -69,7 +67,6 @@ export function StudioWorkspacePanel({
   onCityChange,
   onLightChange,
   onDetectGps,
-  onRequestUpload,
   onClearImage,
   onSaveCurrentDesign,
   onLoadSavedDesign,
@@ -160,51 +157,35 @@ export function StudioWorkspacePanel({
                     className="aspect-[16/10] w-full object-cover"
                   />
                   <div className="space-y-2 bg-white px-3 py-2.5 border-t border-[#EFECE4]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs text-[#434B44]">
-                        Ready for pictorial scaping
-                      </span>
-                      <button
-                        type="button"
-                        onClick={onRequestUpload}
-                        className="text-xs font-medium text-[#1B3B2B] hover:underline cursor-pointer"
-                      >
-                        Replace
-                      </button>
-                    </div>
+                    <p className="text-xs text-[#434B44]">
+                      Ready for pictorial scaping
+                    </p>
                     <Button
                       type="button"
                       size="sm"
                       variant="primary"
                       disabled={isSending}
-                      className="w-full text-xs"
+                      className="w-full text-xs whitespace-nowrap"
                       onClick={() =>
                         onQuickPrompt(
-                          `Show me 3 distinct pictorial landscaping options for my uploaded photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor items, and full scaping costs.`
+                          `Show me 9 distinct pictorial landscaping layout options at once for my uploaded photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor materials, and itemized scaping costs.`
                         )
                       }
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      Generate 3 Pictorial Options
+                      Generate 9 Layout Options
                     </Button>
                   </div>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={onRequestUpload}
-                  className="flex w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#CFC9BC] bg-white px-4 py-7 text-center transition-colors hover:border-[#1B3B2B] hover:bg-[#F5F8F6] cursor-pointer"
-                >
-                  <ImagePlus className="h-5 w-5 text-[#1B3B2B]" />
-                  <div>
-                    <p className="text-xs font-semibold text-[#181C18]">
-                      Upload balcony or room photo
-                    </p>
-                    <p className="text-[11px] text-[#6B746C] mt-0.5">
-                      Get 3 pictorial options with plants, pots & costs
-                    </p>
-                  </div>
-                </button>
+                <div className="rounded-xl border border-dashed border-[#CFC9BC] bg-white px-4 py-6 text-center">
+                  <p className="text-xs font-semibold text-[#181C18]">
+                    No space photo selected
+                  </p>
+                  <p className="text-[11px] text-[#6B746C] mt-1 leading-relaxed">
+                    Use <span className="font-medium text-[#1B3B2B]">Upload Photo</span> in the top-right corner to generate 9 layout options at once.
+                  </p>
+                </div>
               )}
             </section>
 
