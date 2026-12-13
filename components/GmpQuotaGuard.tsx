@@ -1,24 +1,42 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { useEffect } from 'react';
 
-let quotaListenersInstalled = false;
+export interface GmpMapAuthErrorDetail {
+  reason: 'referer' | 'auth';
+}
 
-function installMapsQuotaListeners() {
-  if (typeof window === 'undefined' || quotaListenersInstalled) return;
-  quotaListenersInstalled = true;
+let mapsAuthListenersInstalled = false;
+let lastMapAuthError: GmpMapAuthErrorDetail | null = null;
+
+export function getLastMapAuthError(): GmpMapAuthErrorDetail | null {
+  return lastMapAuthError;
+}
+
+export function clearLastMapAuthError(): void {
+  lastMapAuthError = null;
+}
+
+function dispatchMapAuthError(detail: GmpMapAuthErrorDetail) {
+  lastMapAuthError = detail;
+  window.dispatchEvent(
+    new CustomEvent<GmpMapAuthErrorDetail>('gmp-map-auth-error', { detail })
+  );
+}
+
+function installMapsAuthListeners() {
+  if (typeof window === 'undefined' || mapsAuthListenersInstalled) return;
+  mapsAuthListenersInstalled = true;
 
   const w = window as Window & { gm_authFailure?: () => void };
   const prevAuthFailure = w.gm_authFailure;
   w.gm_authFailure = () => {
     prevAuthFailure?.();
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+    dispatchMapAuthError(lastMapAuthError ?? { reason: 'auth' });
   };
 
   const origError = console.error;
   console.error = (...args: unknown[]) => {
-    origError.apply(console, args);
     const msg = args
       .map((a) => {
         try {
@@ -28,25 +46,28 @@ function installMapsQuotaListeners() {
         }
       })
       .join(' ');
-    if (
-      msg.includes('OverQuotaMapError') ||
-      msg.includes('QuotaExceededError')
+
+    if (msg.includes('RefererNotAllowedMapError')) {
+      dispatchMapAuthError({ reason: 'referer' });
+    } else if (
+      msg.includes('InvalidKeyMapError') ||
+      msg.includes('ApiNotActivatedMapError') ||
+      msg.includes('ApiProjectMapError')
     ) {
-      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      dispatchMapAuthError({ reason: 'auth' });
     }
+
+    origError.apply(console, args);
   };
 }
 
 if (typeof window !== 'undefined') {
-  installMapsQuotaListeners();
+  installMapsAuthListeners();
 }
 
 export function GmpQuotaGuard() {
-  const [quotaReached, setQuotaReached] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-
   useEffect(() => {
-    installMapsQuotaListeners();
+    installMapsAuthListeners();
 
     if ('serviceWorker' in navigator) {
       void navigator.serviceWorker
@@ -54,46 +75,7 @@ export function GmpQuotaGuard() {
         .then((regs) => Promise.all(regs.map((r) => r.unregister())))
         .catch(() => {});
     }
-
-    const handleQuota = () => {
-      setQuotaReached(true);
-      setDismissed(false);
-    };
-    window.addEventListener('gmp-quota-exceeded', handleQuota);
-    return () => {
-      window.removeEventListener('gmp-quota-exceeded', handleQuota);
-    };
   }, []);
 
-  if (!quotaReached || dismissed) {
-    return null;
-  }
-
-  return (
-    <div
-      role="alert"
-      className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm flex items-center justify-center gap-3"
-    >
-      <span>
-        Google Maps Platform quota reached. If you are the app owner, visit{' '}
-        <a
-          href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline font-semibold text-amber-950 hover:text-amber-800"
-        >
-          maps developer site
-        </a>{' '}
-        for instructions to update your account.
-      </span>
-      <button
-        type="button"
-        onClick={() => setDismissed(true)}
-        aria-label="Dismiss quota notice"
-        className="text-amber-800 hover:text-amber-950 p-1 rounded-md cursor-pointer"
-      >
-        <X className="w-3.5 h-3.5" />
-      </button>
-    </div>
-  );
+  return null;
 }

@@ -7,7 +7,6 @@ import {
   Map as GoogleMap,
   Pin,
   useMap,
-  useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import {
   AlertCircle,
@@ -30,6 +29,11 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { BeforeAfterSlider } from '@/components/BeforeAfterSlider';
+import {
+  clearLastMapAuthError,
+  getLastMapAuthError,
+  type GmpMapAuthErrorDetail,
+} from '@/components/GmpQuotaGuard';
 import type {
   BeforeAfterArtifact,
   DesignPlanArtifact,
@@ -47,59 +51,19 @@ export interface SampleSpaceOption {
   defaultPrompt: string;
 }
 
-interface SdkPlaceInstance {
-  displayName?: string | null;
-  formattedAddress?: string | null;
-  location?: {
-    lat: () => number;
-    lng: () => number;
-  } | null;
-  googleMapsURI?: string | null;
-  fetchFields: (request: { fields: string[] }) => Promise<unknown>;
-}
-
-interface SdkPlacePrediction {
-  placeId: string;
-  text?: { text: string } | null;
-  mainText?: { text: string } | null;
-  secondaryText?: { text: string } | null;
-  toPlace: () => SdkPlaceInstance;
-}
-
-interface SdkAutocompleteSuggestion {
-  placePrediction?: SdkPlacePrediction | null;
-}
-
-interface SdkPlacesLibrary {
-  AutocompleteSessionToken?: new () => unknown;
-  AutocompleteSuggestion?: {
-    fetchAutocompleteSuggestions: (request: {
-      input: string;
-      sessionToken?: unknown;
-    }) => Promise<{ suggestions?: SdkAutocompleteSuggestion[] }>;
-  };
-  Place?: {
-    searchByText: (request: {
-      textQuery: string;
-      fields: string[];
-      maxResultCount?: number;
-      internalUsageAttributionIds?: string[];
-    }) => Promise<{ places?: SdkPlaceInstance[] }>;
-  };
-}
-
 interface LocationSuggestion {
   placeId: string;
   fullText: string;
   mainText: string;
   secondaryText: string;
-  rawSuggestion?: SdkAutocompleteSuggestion;
+  location?: { lat: number; lng: number };
+  googleMapsUri?: string;
 }
 
 interface SelectedPlaceState {
   name: string;
   formattedAddress: string;
-  location: { lat: number; lng: number };
+  location?: { lat: number; lng: number };
   googleMapsUri?: string;
 }
 
@@ -154,19 +118,6 @@ function isQuotaError(err: unknown): boolean {
   );
 }
 
-function isPermissionError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  return (
-    msg.includes('permission_denied') ||
-    msg.includes('access_denied') ||
-    msg.includes('permission denied') ||
-    msg.includes('request_denied') ||
-    msg.includes('apinotactivated') ||
-    msg.includes('apitargetblocked') ||
-    msg.includes('403')
-  );
-}
-
 function MapCenterSync({
   center,
 }: {
@@ -191,7 +142,6 @@ function CityNeighborhoodSearch({
   activeCoordinates = null,
   locatingGps,
   mapsApiKey,
-  withMapsSdk,
   onCityChange,
   onDetectGps,
 }: {
@@ -199,12 +149,9 @@ function CityNeighborhoodSearch({
   activeCoordinates?: { lat: number; lng: number } | null;
   locatingGps: boolean;
   mapsApiKey: string;
-  withMapsSdk: boolean;
   onCityChange: (city: string, coords?: { lat: number; lng: number } | null) => void;
   onDetectGps: () => void;
 }) {
-  const placesLib = useMapsLibrary('places') as SdkPlacesLibrary | null;
-
   const [cityQuery, setCityQuery] = useState(activeCity);
   const [suggestions, setSuggestions] = useState<LocationSuggestion[]>([]);
   const [isPredicting, setIsPredicting] = useState(false);
@@ -215,10 +162,22 @@ function CityNeighborhoodSearch({
     null
   );
   const [showMapPreview, setShowMapPreview] = useState(false);
+  const [mapAuthError, setMapAuthError] =
+    useState<GmpMapAuthErrorDetail | null>(() => getLastMapAuthError());
 
   const [retryCount, setRetryCount] = useState(0);
 
-  const jsSessionTokenRef = useRef<unknown>(null);
+  useEffect(() => {
+    const handleAuthError = (event: Event) => {
+      const detail = (event as CustomEvent<GmpMapAuthErrorDetail>).detail;
+      setMapAuthError(detail || { reason: 'auth' });
+    };
+    window.addEventListener('gmp-map-auth-error', handleAuthError);
+    return () => {
+      window.removeEventListener('gmp-map-auth-error', handleAuthError);
+    };
+  }, []);
+
   const httpSessionTokenRef = useRef<string>(createSessionToken());
   const skipNextAutocompleteRef = useRef(true);
   const lastLocalInputRef = useRef(activeCity);
@@ -235,11 +194,12 @@ function CityNeighborhoodSearch({
 
   useEffect(() => {
     if (activeCoordinates) {
-      setSelectedPlace({
+      setSelectedPlace((prev) => ({
         name: activeCity,
         formattedAddress: activeCity,
         location: activeCoordinates,
-      });
+        googleMapsUri: prev?.googleMapsUri,
+      }));
       setShowMapPreview(true);
     }
   }, [activeCoordinates, activeCity]);
@@ -257,10 +217,11 @@ function CityNeighborhoodSearch({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  const fetchHttpAutocomplete = async (trimmed: string) => {
+  const fetchHttpAutocomplete = async (trimmed: string, signal: AbortSignal) => {
     const res = await fetch('/api/location-search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: JSON.stringify({
         mode: 'autocomplete',
         query: trimmed,
@@ -290,7 +251,7 @@ function CityNeighborhoodSearch({
 
   const trimmedQuery = cityQuery.trim();
 
-  // Debounced Places API (New) Autocomplete predictions (>= 300ms, deduplicated, no auto-retry on errors)
+  // Debounced server-side Google Maps location autocomplete (>= 400ms, deduplicated, abortable)
   useEffect(() => {
     if (skipNextAutocompleteRef.current) {
       skipNextAutocompleteRef.current = false;
@@ -305,13 +266,15 @@ function CityNeighborhoodSearch({
       return;
     }
 
-    const requestKey = `${trimmedQuery}::${withMapsSdk && Boolean(placesLib) ? 'sdk' : 'http'}::${retryCount}`;
+    const requestKey = `${trimmedQuery}::${retryCount}`;
     if (lastFetchedKeyRef.current === requestKey) {
       return;
     }
 
     let cancelled = false;
     let completed = false;
+    const controller = new AbortController();
+
     const timer = window.setTimeout(async () => {
       if (cancelled) return;
       lastFetchedKeyRef.current = requestKey;
@@ -319,97 +282,47 @@ function CityNeighborhoodSearch({
       setLocationError(null);
 
       try {
-        let list: LocationSuggestion[] = [];
-
-        if (withMapsSdk && placesLib?.AutocompleteSuggestion) {
-          if (!jsSessionTokenRef.current && placesLib.AutocompleteSessionToken) {
-            jsSessionTokenRef.current =
-              new placesLib.AutocompleteSessionToken();
-          }
-          try {
-            const sdkRes =
-              await placesLib.AutocompleteSuggestion.fetchAutocompleteSuggestions({
-                input: trimmedQuery,
-                sessionToken: jsSessionTokenRef.current ?? undefined,
-              });
-            if (cancelled) return;
-
-            list = (sdkRes.suggestions || [])
-              .filter((s: SdkAutocompleteSuggestion) =>
-                Boolean(s.placePrediction?.placeId)
-              )
-              .map((s: SdkAutocompleteSuggestion) => {
-                const pred = s.placePrediction!;
-                const mainText =
-                  pred.mainText?.text || pred.text?.text || '';
-                const secondaryText = pred.secondaryText?.text || '';
-                return {
-                  placeId: pred.placeId,
-                  fullText:
-                    pred.text?.text ||
-                    [mainText, secondaryText].filter(Boolean).join(', '),
-                  mainText,
-                  secondaryText,
-                  rawSuggestion: s,
-                };
-              });
-          } catch (sdkErr) {
-            if (cancelled) return;
-            console.error('Google Places Autocomplete SDK error:', sdkErr);
-            if (isQuotaError(sdkErr)) {
-              completed = true;
-              window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-              setLocationError('Google Maps Places quota reached.');
-              setSuggestions([]);
-              return;
-            }
-            if (isPermissionError(sdkErr)) {
-              throw sdkErr;
-            }
-            // Fallback once to server proxy if client SDK call failed for non-permission reasons
-            list = await fetchHttpAutocomplete(trimmedQuery);
-          }
-        } else {
-          list = await fetchHttpAutocomplete(trimmedQuery);
-        }
-
+        const list = await fetchHttpAutocomplete(
+          trimmedQuery,
+          controller.signal
+        );
         if (cancelled) return;
         completed = true;
         setSuggestions(list);
         setShowDropdown(list.length > 0);
       } catch (err) {
-        if (cancelled) return;
+        if (
+          cancelled ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
         completed = true;
         if (isQuotaError(err)) {
           window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
         }
-        if (isPermissionError(err)) {
-          setLocationError(
-            'Places API (New) access was denied for this API key. Enable "Places API (New)" (separate from legacy "Places API") and add it under API restrictions on your Google Cloud Maps API key.'
-          );
-        } else {
-          const message =
-            err instanceof Error
-              ? err.message
-              : 'Could not fetch place suggestions.';
-          setLocationError(message);
-        }
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Could not fetch place suggestions.';
+        setLocationError(message);
         setSuggestions([]);
       } finally {
         if (!cancelled) {
           setIsPredicting(false);
         }
       }
-    }, 300);
+    }, 400);
 
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
       if (!completed && lastFetchedKeyRef.current === requestKey) {
         lastFetchedKeyRef.current = null;
       }
     };
-  }, [trimmedQuery, withMapsSdk, placesLib, retryCount]);
+  }, [trimmedQuery, retryCount]);
 
   const handleSelectPrediction = async (item: LocationSuggestion) => {
     skipNextAutocompleteRef.current = true;
@@ -419,38 +332,19 @@ function CityNeighborhoodSearch({
     setLocationError(null);
 
     try {
-      if (item.rawSuggestion?.placePrediction) {
-        const place = item.rawSuggestion.placePrediction.toPlace();
-        await place.fetchFields({
-          fields: [
-            'displayName',
-            'formattedAddress',
-            'location',
-            'googleMapsURI',
-          ],
-        });
-        jsSessionTokenRef.current = null;
-
-        const lat = place.location?.lat();
-        const lng = place.location?.lng();
-        if (typeof lat !== 'number' || typeof lng !== 'number') {
-          setLocationError('Selected place did not include map coordinates.');
-          return;
-        }
-
-        const displayLabel =
-          place.formattedAddress || place.displayName || item.fullText;
+      if (item.location || item.googleMapsUri) {
+        const displayLabel = item.fullText || item.mainText;
         lastLocalInputRef.current = displayLabel;
         lastFetchedKeyRef.current = null;
         setCityQuery(displayLabel);
         setSelectedPlace({
-          name: place.displayName || item.mainText,
-          formattedAddress: place.formattedAddress || item.fullText,
-          location: { lat, lng },
-          googleMapsUri: place.googleMapsURI || undefined,
+          name: item.mainText || displayLabel,
+          formattedAddress: item.fullText || displayLabel,
+          location: item.location,
+          googleMapsUri: item.googleMapsUri,
         });
         setShowMapPreview(true);
-        onCityChange(displayLabel, { lat, lng });
+        onCityChange(displayLabel, item.location ?? null);
         return;
       }
 
@@ -468,7 +362,7 @@ function CityNeighborhoodSearch({
           name: string;
           formattedAddress: string;
           shortAddress?: string;
-          location: { lat: number; lng: number };
+          location?: { lat: number; lng: number };
           googleMapsUri?: string;
         };
         quotaExceeded?: boolean;
@@ -502,7 +396,7 @@ function CityNeighborhoodSearch({
         googleMapsUri: payload.place.googleMapsUri,
       });
       setShowMapPreview(true);
-      onCityChange(displayLabel, payload.place.location);
+      onCityChange(displayLabel, payload.place.location ?? null);
     } catch (err) {
       if (isQuotaError(err)) {
         window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
@@ -525,7 +419,7 @@ function CityNeighborhoodSearch({
     setIsSearchingPlace(true);
     setLocationError(null);
 
-    const runHttpSearch = async () => {
+    try {
       const res = await fetch('/api/location-search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -539,7 +433,7 @@ function CityNeighborhoodSearch({
           name: string;
           formattedAddress: string;
           shortAddress?: string;
-          location: { lat: number; lng: number };
+          location?: { lat: number; lng: number };
           googleMapsUri?: string;
         }>;
         quotaExceeded?: boolean;
@@ -577,78 +471,16 @@ function CityNeighborhoodSearch({
         googleMapsUri: first.googleMapsUri,
       });
       setShowMapPreview(true);
-      onCityChange(displayLabel, first.location);
-    };
-
-    try {
-      if (withMapsSdk && placesLib?.Place?.searchByText) {
-        try {
-          const { places } = await placesLib.Place.searchByText({
-            textQuery: trimmed,
-            fields: [
-              'displayName',
-              'formattedAddress',
-              'location',
-              'googleMapsURI',
-            ],
-            maxResultCount: 5,
-            internalUsageAttributionIds: ['gmp_mcp_codeassist_v1_aistudio'],
-          });
-          jsSessionTokenRef.current = null;
-
-          const first = places?.[0];
-          const lat = first?.location?.lat();
-          const lng = first?.location?.lng();
-          if (first && typeof lat === 'number' && typeof lng === 'number') {
-            const displayLabel =
-              first.formattedAddress || first.displayName || trimmed;
-            lastLocalInputRef.current = displayLabel;
-            lastFetchedKeyRef.current = null;
-            setCityQuery(displayLabel);
-            setSelectedPlace({
-              name: first.displayName || trimmed,
-              formattedAddress: first.formattedAddress || displayLabel,
-              location: { lat, lng },
-              googleMapsUri: first.googleMapsURI || undefined,
-            });
-            setShowMapPreview(true);
-            onCityChange(displayLabel, { lat, lng });
-            return;
-          }
-          setLocationError(
-            `No place matched "${trimmed}". Try a neighborhood or city name.`
-          );
-          return;
-        } catch (sdkErr) {
-          if (isQuotaError(sdkErr)) {
-            window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-            setLocationError('Google Maps Places quota reached.');
-            return;
-          }
-          if (isPermissionError(sdkErr)) {
-            throw sdkErr;
-          }
-          await runHttpSearch();
-          return;
-        }
-      }
-
-      await runHttpSearch();
+      onCityChange(displayLabel, first.location ?? null);
     } catch (err) {
       if (isQuotaError(err)) {
         window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
       }
-      if (isPermissionError(err)) {
-        setLocationError(
-          'Places API (New) access was denied for this API key. Check that "Places API (New)" and "Maps JavaScript API" are allowed in your Google Cloud API key restrictions.'
-        );
-      } else {
-        setLocationError(
-          err instanceof Error
-            ? err.message
-            : 'Network error while searching Google Maps.'
-        );
-      }
+      setLocationError(
+        err instanceof Error
+          ? err.message
+          : 'Network error while searching Google Maps.'
+      );
     } finally {
       setIsSearchingPlace(false);
     }
@@ -778,52 +610,92 @@ function CityNeighborhoodSearch({
       )}
 
       {/* Compact Google Map Pin Preview for Selected City / Neighborhood */}
-      {showMapPreview && selectedPlace && mapsApiKey && (
-        <div className="space-y-1.5 pt-1">
-          <div className="h-[150px] w-full overflow-hidden rounded-xl border border-[#E4DFD4] bg-[#EFECE4]">
-            <GoogleMap
-              mapId="DEMO_MAP_ID"
-              defaultCenter={selectedPlace.location}
-              defaultZoom={12}
-              gestureHandling="greedy"
-              streetViewControl={false}
-              mapTypeControl={false}
-              fullscreenControl={false}
-              internalUsageAttributionIds={[
-                'gmp_mcp_codeassist_v1_aistudio',
-              ]}
-              className="h-full w-full"
-            >
-              <MapCenterSync center={selectedPlace.location} />
-              <AdvancedMarker
-                position={selectedPlace.location}
-                title={selectedPlace.name}
-              >
-                <Pin
-                  background="#C25E3A"
-                  borderColor="#8F3E22"
-                  glyphColor="#FFFFFF"
-                />
-              </AdvancedMarker>
-            </GoogleMap>
-          </div>
-          <div className="flex items-center justify-between gap-2 text-[11px] text-[#5B635C]">
-            <span className="truncate">
-              {selectedPlace.formattedAddress || selectedPlace.name}
-            </span>
-            {selectedPlace.googleMapsUri && (
+      {showMapPreview &&
+        selectedPlace &&
+        (selectedPlace.location || selectedPlace.googleMapsUri) && (
+          <div className="space-y-1.5 pt-1">
+            {selectedPlace.location && mapsApiKey && !mapAuthError ? (
+              <div className="h-[150px] w-full overflow-hidden rounded-xl border border-[#E4DFD4] bg-[#EFECE4]">
+                <APIProvider apiKey={mapsApiKey} libraries={['marker']}>
+                  <GoogleMap
+                    mapId="DEMO_MAP_ID"
+                    defaultCenter={selectedPlace.location}
+                    defaultZoom={12}
+                    gestureHandling="greedy"
+                    streetViewControl={false}
+                    mapTypeControl={false}
+                    fullscreenControl={false}
+                    internalUsageAttributionIds={[
+                      'gmp_mcp_codeassist_v1_aistudio',
+                    ]}
+                    className="h-full w-full"
+                  >
+                    <MapCenterSync center={selectedPlace.location} />
+                    <AdvancedMarker
+                      position={selectedPlace.location}
+                      title={selectedPlace.name}
+                    >
+                      <Pin
+                        background="#C25E3A"
+                        borderColor="#8F3E22"
+                        glyphColor="#FFFFFF"
+                      />
+                    </AdvancedMarker>
+                  </GoogleMap>
+                </APIProvider>
+              </div>
+            ) : selectedPlace.location && mapAuthError ? (
+              <div className="rounded-xl border border-[#E4DFD4] bg-[#FAF8F4] px-3 py-2.5 text-[11px] text-[#4E574F] space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[#181C18]">
+                    Location pinned ({selectedPlace.location.lat.toFixed(4)},{' '}
+                    {selectedPlace.location.lng.toFixed(4)})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearLastMapAuthError();
+                      setMapAuthError(null);
+                    }}
+                    className="text-[11px] font-semibold text-[#1B3B2B] hover:underline cursor-pointer"
+                  >
+                    Retry map
+                  </button>
+                </div>
+                {mapAuthError.reason === 'referer' && (
+                  <p className="text-[10px] leading-relaxed text-[#6B746C]">
+                    Embedded map preview is blocked by your Maps API key&apos;s
+                    HTTP referrer restriction. Allow{' '}
+                    <span className="font-mono text-[#2A302A]">
+                      {typeof window !== 'undefined'
+                        ? `${window.location.origin}/*`
+                        : 'your app URL'}
+                    </span>{' '}
+                    in Google Cloud Credentials to view the inline map.
+                  </p>
+                )}
+              </div>
+            ) : null}
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#5B635C]">
+              <span className="truncate">
+                {selectedPlace.formattedAddress || selectedPlace.name}
+              </span>
               <a
-                href={selectedPlace.googleMapsUri}
+                href={
+                  selectedPlace.googleMapsUri ||
+                  (selectedPlace.location
+                    ? `https://www.google.com/maps/search/?api=1&query=${selectedPlace.location.lat},${selectedPlace.location.lng}`
+                    : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(selectedPlace.formattedAddress || selectedPlace.name)}`)
+                }
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 shrink-0 font-medium text-[#1B3B2B] hover:underline"
               >
                 Maps <ExternalLink className="h-3 w-3" />
               </a>
-            )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
     </div>
   );
 }
@@ -1022,29 +894,14 @@ export function StudioWorkspacePanel({
 
             {/* Site Parameters: Google Maps City/Neighborhood Search + Light Condition Icons */}
             <section className="space-y-4 rounded-2xl border border-[#E4DFD4] bg-white p-4">
-              {mapsApiKey ? (
-                <APIProvider apiKey={mapsApiKey} libraries={['places', 'marker']}>
-                  <CityNeighborhoodSearch
-                    activeCity={activeCity}
-                    activeCoordinates={activeCoordinates}
-                    locatingGps={locatingGps}
-                    mapsApiKey={mapsApiKey}
-                    withMapsSdk={true}
-                    onCityChange={onCityChange}
-                    onDetectGps={onDetectGps}
-                  />
-                </APIProvider>
-              ) : (
-                <CityNeighborhoodSearch
-                  activeCity={activeCity}
-                  activeCoordinates={activeCoordinates}
-                  locatingGps={locatingGps}
-                  mapsApiKey=""
-                  withMapsSdk={false}
-                  onCityChange={onCityChange}
-                  onDetectGps={onDetectGps}
-                />
-              )}
+              <CityNeighborhoodSearch
+                activeCity={activeCity}
+                activeCoordinates={activeCoordinates}
+                locatingGps={locatingGps}
+                mapsApiKey={mapsApiKey}
+                onCityChange={onCityChange}
+                onDetectGps={onDetectGps}
+              />
 
               <div className="space-y-1.5">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
