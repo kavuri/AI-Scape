@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -8,16 +8,21 @@ import {
   Check,
   Clock,
   Download,
+  Droplets,
   Eye,
   Flower2,
   ImageIcon,
-  Layers,
   Loader2,
-  MapPin,
   Package,
+  Plus,
   Receipt,
   RefreshCw,
+  RotateCcw,
+  Scissors,
   SlidersHorizontal,
+  Sprout,
+  Sun,
+  Trash2,
   Wrench,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -37,7 +42,11 @@ interface LandscapeOptionsGalleryProps {
   onSelectAndFinalize: (option: LandscapeOptionItem, city: string) => void;
   onOptionsUpdated?: (artifactId: string, options: LandscapeOptionItem[]) => void;
   onInspectOptionBeforeAfter?: (beforeAfter: BeforeAfterArtifact) => void;
-  onFindNurseries?: (city: string) => void;
+}
+
+interface ThumbnailState {
+  status: 'loading' | 'ready' | 'error';
+  imageUrl?: string;
 }
 
 const CATEGORY_LABELS: Record<CostLineItem['category'], string> = {
@@ -68,12 +77,77 @@ function formatOptionNum(num: number): string {
   return num < 10 ? `0${num}` : String(num);
 }
 
+function resolveLinePricing(
+  unitPrice: number | undefined,
+  totalPrice: number | undefined,
+  quantity: number,
+  name: string,
+  costItems: CostLineItem[]
+): { unitPrice: number; totalPrice: number } {
+  if (typeof unitPrice === 'number' && unitPrice > 0) {
+    return {
+      unitPrice,
+      totalPrice:
+        typeof totalPrice === 'number' && totalPrice > 0
+          ? totalPrice
+          : unitPrice * quantity,
+    };
+  }
+  const firstWord = (name.toLowerCase().split(/\s+/)[0] || '').trim();
+  const matched = firstWord
+    ? costItems.find((c) => c.item.toLowerCase().includes(firstWord))
+    : undefined;
+  const resolvedUnit = matched?.unitPrice ?? 0;
+  return {
+    unitPrice: resolvedUnit,
+    totalPrice: resolvedUnit * quantity,
+  };
+}
+
+function computeOptionTotals(opt: LandscapeOptionItem): {
+  adjustedTotal: number;
+  adjustedToken: number;
+  excludedCount: number;
+  activeCount: number;
+} {
+  const excludedCount = opt.costItems.filter((c) => c.excluded).length;
+  const activeCount = opt.costItems.length - excludedCount;
+  if (excludedCount === 0) {
+    return {
+      adjustedTotal: opt.estimatedTotal,
+      adjustedToken: opt.tokenDepositAmount,
+      excludedCount: 0,
+      activeCount: opt.costItems.length,
+    };
+  }
+  const excludedSum = opt.costItems
+    .filter((c) => c.excluded)
+    .reduce((sum, c) => sum + c.totalPrice, 0);
+  const adjustedTotal = Math.max(0, opt.estimatedTotal - excludedSum);
+  let adjustedToken = 0;
+  if (adjustedTotal > 0) {
+    const raw = adjustedTotal * 0.15;
+    if (opt.currencyCode === 'INR') {
+      const rounded = Math.round(raw / 100) * 100;
+      adjustedToken = Math.max(500, Math.min(adjustedTotal, rounded || 500));
+    } else {
+      const rounded = Math.round(raw / 5) * 5;
+      adjustedToken = Math.max(15, Math.min(adjustedTotal, rounded || 15));
+    }
+  }
+  return {
+    adjustedTotal,
+    adjustedToken,
+    excludedCount,
+    activeCount,
+  };
+}
+
 export function LandscapeOptionsGallery({
   artifact,
   onSelectAndFinalize,
   onOptionsUpdated,
   onInspectOptionBeforeAfter,
-  onFindNurseries,
 }: LandscapeOptionsGalleryProps) {
   const [options, setOptions] = useState<LandscapeOptionItem[]>(
     artifact.options.slice(0, MAX_DESIGNS)
@@ -83,21 +157,27 @@ export function LandscapeOptionsGallery({
   const [detailTab, setDetailTab] = useState<'picture' | 'material' | 'cost'>(
     'picture'
   );
-  const [pictureMode, setPictureMode] = useState<'after' | 'slider' | 'before'>(
-    'after'
-  );
+  const [pictureMode, setPictureMode] = useState<'after' | 'slider'>('after');
   const [showOriginalByOption, setShowOriginalByOption] = useState<
     Record<string, boolean>
   >({});
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [thumbnails, setThumbnails] = useState<Record<string, ThumbnailState>>(
+    {}
+  );
 
   const detailPanelRef = useRef<HTMLDivElement | null>(null);
+  const startedKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setOptions(artifact.options.slice(0, MAX_DESIGNS));
+  }, [artifact.options]);
+
+  useEffect(() => {
     setCurrentPage(0);
     setFocusedId(null);
-  }, [artifact.id, artifact.options]);
+    setDetailTab('picture');
+  }, [artifact.id]);
 
   const totalGenerated = options.length;
   const pageCount = Math.max(1, Math.ceil(totalGenerated / PAGE_SIZE));
@@ -111,6 +191,128 @@ export function LandscapeOptionsGallery({
 
   const canGoPrev = safePage > 0;
   const canGoNext = safePage < pageCount - 1;
+
+  const fetchMaterialThumbnail = useCallback(
+    async (params: {
+      cacheKey: string;
+      name: string;
+      category: string;
+      details: string;
+      styleContext: string;
+      afterImageUrl?: string;
+    }) => {
+      setThumbnails((prev) => ({
+        ...prev,
+        [params.cacheKey]: { status: 'loading' },
+      }));
+
+      try {
+        const parsedRef = params.afterImageUrl
+          ? parseDataUrl(params.afterImageUrl)
+          : null;
+
+        const res = await fetch('/api/material-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: params.name,
+            category: params.category,
+            details: params.details,
+            styleContext: params.styleContext,
+            referenceImageBase64: parsedRef?.base64,
+            referenceMimeType: parsedRef?.mimeType,
+          }),
+        });
+
+        const payload = (await res.json().catch(() => ({}))) as {
+          imageUrl?: string;
+        };
+
+        if (!res.ok || !payload.imageUrl) {
+          setThumbnails((prev) => ({
+            ...prev,
+            [params.cacheKey]: { status: 'error' },
+          }));
+          return;
+        }
+
+        setThumbnails((prev) => ({
+          ...prev,
+          [params.cacheKey]: {
+            status: 'ready',
+            imageUrl: payload.imageUrl,
+          },
+        }));
+      } catch {
+        setThumbnails((prev) => ({
+          ...prev,
+          [params.cacheKey]: { status: 'error' },
+        }));
+      }
+    },
+    []
+  );
+
+  // Generate material & plant thumbnails matching the rendered design photo when a design is selected
+  useEffect(() => {
+    if (!focusedOption) return;
+
+    let cancelled = false;
+    const tasks: Array<{
+      cacheKey: string;
+      name: string;
+      category: string;
+      details: string;
+    }> = [];
+
+    for (const item of focusedOption.decorItems) {
+      const cacheKey = `${focusedOption.id}::decor::${item.name}`;
+      if (!startedKeysRef.current.has(cacheKey)) {
+        startedKeysRef.current.add(cacheKey);
+        tasks.push({
+          cacheKey,
+          name: item.name,
+          category: CATEGORY_LABELS[item.category] || item.category,
+          details: item.details || `${item.category} used in the balcony layout`,
+        });
+      }
+    }
+
+    for (const plant of focusedOption.plants) {
+      const cacheKey = `${focusedOption.id}::plant::${plant.name}`;
+      if (!startedKeysRef.current.has(cacheKey)) {
+        startedKeysRef.current.add(cacheKey);
+        tasks.push({
+          cacheKey,
+          name: `${plant.name} in ${plant.potPairing}`,
+          category: 'Potted Plant',
+          details: `${plant.botanicalName || plant.name}, ${plant.placement} placement, paired with ${plant.potPairing}`,
+        });
+      }
+    }
+
+    if (tasks.length === 0) return;
+
+    let cursor = 0;
+    const runQueue = async () => {
+      while (!cancelled && cursor < tasks.length) {
+        const nextTask = tasks[cursor++];
+        if (!nextTask) break;
+        await fetchMaterialThumbnail({
+          ...nextTask,
+          styleContext: `${focusedOption.styleLabel} (${focusedOption.title})`,
+          afterImageUrl: focusedOption.afterImageUrl,
+        });
+      }
+    };
+
+    // Up to 2 concurrent thumbnail requests so the selected design loads briskly
+    void Promise.all([runQueue(), runQueue()]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [focusedOption, fetchMaterialThumbnail]);
 
   const handleSelectDesign = (opt: LandscapeOptionItem, shouldScroll = true) => {
     setFocusedId(opt.id);
@@ -211,6 +413,32 @@ export function LandscapeOptionsGallery({
     }
   };
 
+  const handleToggleCostItem = (optionId: string, itemIdx: number) => {
+    const updated = options.map((opt) => {
+      if (opt.id !== optionId) return opt;
+      return {
+        ...opt,
+        costItems: opt.costItems.map((line, idx) =>
+          idx === itemIdx ? { ...line, excluded: !line.excluded } : line
+        ),
+      };
+    });
+    setOptions(updated);
+    onOptionsUpdated?.(artifact.id, updated);
+  };
+
+  const handleRestoreAllCostItems = (optionId: string) => {
+    const updated = options.map((opt) => {
+      if (opt.id !== optionId) return opt;
+      return {
+        ...opt,
+        costItems: opt.costItems.map((line) => ({ ...line, excluded: false })),
+      };
+    });
+    setOptions(updated);
+    onOptionsUpdated?.(artifact.id, updated);
+  };
+
   const handleDownloadEnlarged = (opt: LandscapeOptionItem) => {
     if (!opt.afterImageUrl) return;
     const link = document.createElement('a');
@@ -220,6 +448,8 @@ export function LandscapeOptionsGallery({
   };
 
   if (options.length === 0) return null;
+
+  const focusedTotals = focusedOption ? computeOptionTotals(focusedOption) : null;
 
   const focusedBeforeAfter: BeforeAfterArtifact | null =
     focusedOption && focusedOption.afterImageUrl
@@ -263,13 +493,14 @@ export function LandscapeOptionsGallery({
             <p className="text-xs leading-relaxed text-[#576158] max-w-2xl">
               {artifact.climateNote} Compare the layout designs and estimated
               costs below—click any design to scroll down to its enlarged
-              picture, materials, and itemized cost breakdown.
+              picture, materials with thumbnails &amp; prices, plant care, and
+              itemized cost breakdown.
             </p>
           </div>
         </div>
       </div>
 
-      {/* 3-Up Layout Selection Cards (Layout-Driven with Price Shown) */}
+      {/* 3-Up Layout Selection Cards */}
       <div className="p-4 sm:p-5 space-y-5">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {visibleOptions.map((opt) => {
@@ -369,7 +600,7 @@ export function LandscapeOptionsGallery({
                   )}
                 </div>
 
-                {/* Layout Details (Design-Focused, No Price Display) */}
+                {/* Layout Details & Price */}
                 <div className="flex flex-1 flex-col justify-between p-4 space-y-3">
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-[11px] text-[#6B746C]">
@@ -401,31 +632,36 @@ export function LandscapeOptionsGallery({
                         <span className="font-mono-tabular">{totalPlants}</span>{' '}
                         plants ·{' '}
                         <span className="font-mono-tabular">{totalDecor}</span>{' '}
-                        pots & decor
+                        pots &amp; decor
                       </span>
                       <span className="shrink-0">{opt.estimatedSetupTime}</span>
                     </div>
 
-                    <div className="flex items-baseline justify-between gap-2 rounded-lg bg-[#FAF8F4] px-3 py-2 border border-[#EFECE4]">
-                      <div>
-                        <p className="text-[10px] uppercase tracking-[0.07em] text-[#6B746C]">
-                          Est. Scaping Cost
-                        </p>
-                        <p className="font-mono-tabular text-sm font-semibold text-[#1B3B2B]">
-                          {opt.currencySymbol}
-                          {opt.estimatedTotal.toLocaleString()}
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-[10px] uppercase tracking-[0.07em] text-[#6B746C]">
-                          Booking Token
-                        </p>
-                        <p className="font-mono-tabular text-xs font-semibold text-[#C25E3A]">
-                          {opt.currencySymbol}
-                          {opt.tokenDepositAmount.toLocaleString()}
-                        </p>
-                      </div>
-                    </div>
+                    {(() => {
+                      const cardTotals = computeOptionTotals(opt);
+                      return (
+                        <div className="flex items-baseline justify-between gap-2 rounded-lg bg-[#FAF8F4] px-3 py-2 border border-[#EFECE4]">
+                          <div>
+                            <p className="text-[10px] uppercase tracking-[0.07em] text-[#6B746C]">
+                              Est. Scaping Cost
+                            </p>
+                            <p className="font-mono-tabular text-sm font-semibold text-[#1B3B2B]">
+                              {opt.currencySymbol}
+                              {cardTotals.adjustedTotal.toLocaleString()}
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-[10px] uppercase tracking-[0.07em] text-[#6B746C]">
+                              Booking Token
+                            </p>
+                            <p className="font-mono-tabular text-xs font-semibold text-[#C25E3A]">
+                              {opt.currencySymbol}
+                              {cardTotals.adjustedToken.toLocaleString()}
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <Button
                       type="button"
@@ -437,7 +673,9 @@ export function LandscapeOptionsGallery({
                         handleSelectDesign(opt, true);
                       }}
                     >
-                      {isSelected ? 'Viewing Details Below' : 'View Full Design & Details'}
+                      {isSelected
+                        ? 'Viewing Details Below'
+                        : 'View Full Design & Details'}
                     </Button>
                   </div>
                 </div>
@@ -446,9 +684,12 @@ export function LandscapeOptionsGallery({
           })}
         </div>
 
-        {/* Instant Client-Side Next / Previous Pagination Bar Across All 9 Designs */}
+        {/* Page Navigation Across All 9 Designs */}
         {pageCount > 1 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DFD4] bg-white px-4 py-3">
+          <nav
+            aria-label="Layout pages"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DFD4] bg-white px-4 py-3"
+          >
             <Button
               type="button"
               size="sm"
@@ -461,54 +702,48 @@ export function LandscapeOptionsGallery({
               Previous
             </Button>
 
-            <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-[#525B53]">
-              <span className="font-medium text-[#181C18]">
-                Showing Layouts {formatOptionNum(visibleRangeStart)}–
-                {formatOptionNum(visibleRangeEnd)} of{' '}
-                <span className="font-mono-tabular">{totalGenerated}</span>
-              </span>
-              <div className="flex items-center gap-1" role="group" aria-label="Design sets">
+            <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-[#525B53]">
+              <div className="flex items-center gap-1.5" role="group" aria-label="Page numbers">
                 {Array.from({ length: pageCount }, (_, pageIdx) => {
                   const active = pageIdx === safePage;
                   return (
                     <button
                       key={pageIdx}
                       type="button"
+                      aria-label={`Page ${pageIdx + 1}`}
+                      aria-current={active ? 'page' : undefined}
                       onClick={() => handleGoToPage(pageIdx)}
-                      className={`rounded-md px-2 py-1 text-xs font-mono-tabular font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`inline-flex h-8 w-8 items-center justify-center rounded-lg text-xs font-mono-tabular font-semibold transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#1B3B2B] text-white'
-                          : 'bg-[#FAF8F4] text-[#525B53] hover:bg-[#EFECE4] hover:text-[#181C18]'
+                          ? 'bg-[#1B3B2B] text-white shadow-xs'
+                          : 'border border-[#E4DFD4] bg-[#FAF8F4] text-[#4A534B] hover:bg-[#EFECE4] hover:text-[#181C18]'
                       }`}
                     >
-                      Set {pageIdx + 1}
+                      {pageIdx + 1}
                     </button>
                   );
                 })}
               </div>
+              <span className="text-[11px] text-[#6B746C] font-mono-tabular">
+                Page {safePage + 1} of {pageCount} · Layouts {visibleRangeStart}–{visibleRangeEnd} of {totalGenerated}
+              </span>
             </div>
 
             <Button
               type="button"
               size="sm"
-              variant={canGoNext ? 'primary' : 'subtle'}
+              variant={canGoNext ? 'primary' : 'outline'}
               disabled={!canGoNext}
               onClick={handleNextPage}
               className="whitespace-nowrap shrink-0"
             >
-              {canGoNext ? (
-                <>
-                  Next Set
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </>
-              ) : (
-                `All ${totalGenerated} Viewed`
-              )}
+              Next
+              <ArrowRight className="h-3.5 w-3.5" />
             </Button>
-          </div>
+          </nav>
         )}
 
-        {/* Selected Design Viewer: Enlarged Picture FIRST -> Material -> Itemized Cost */}
+        {/* Selected Design Viewer: Enlarged Picture FIRST -> Material & Plant Care -> Itemized Cost */}
         {focusedOption && (
           <div
             ref={detailPanelRef}
@@ -567,7 +802,7 @@ export function LandscapeOptionsGallery({
                   }`}
                 >
                   <Package className="h-3.5 w-3.5" />
-                  Material
+                  Material &amp; Plant Care
                 </button>
                 <button
                   type="button"
@@ -591,13 +826,13 @@ export function LandscapeOptionsGallery({
               {/* TAB 1: ENLARGED PICTURE (FIRST) */}
               {detailTab === 'picture' && (
                 <div className="space-y-4">
-                  {/* View Mode Controls inside Enlarged Picture */}
+                  {/* View Mode Controls inside Enlarged Picture (Full Design & Compare Before/After) */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1 rounded-lg bg-[#FAF8F4] border border-[#E6E0D5] p-1">
                       <button
                         type="button"
                         onClick={() => setPictureMode('after')}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        className={`rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                           pictureMode === 'after'
                             ? 'bg-[#1B3B2B] text-white'
                             : 'text-[#5A635B] hover:text-[#181C18]'
@@ -609,7 +844,7 @@ export function LandscapeOptionsGallery({
                         <button
                           type="button"
                           onClick={() => setPictureMode('slider')}
-                          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          className={`inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                             pictureMode === 'slider'
                               ? 'bg-[#1B3B2B] text-white'
                               : 'text-[#5A635B] hover:text-[#181C18]'
@@ -619,17 +854,6 @@ export function LandscapeOptionsGallery({
                           Compare Before / After
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setPictureMode('before')}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                          pictureMode === 'before'
-                            ? 'bg-[#1B3B2B] text-white'
-                            : 'text-[#5A635B] hover:text-[#181C18]'
-                        }`}
-                      >
-                        Original Space
-                      </button>
                     </div>
 
                     {focusedOption.afterImageUrl && (
@@ -654,19 +878,7 @@ export function LandscapeOptionsGallery({
                     />
                   ) : (
                     <div className="relative aspect-[16/10] w-full overflow-hidden rounded-2xl border border-[#E4DFD4] bg-[#191D19]">
-                      {pictureMode === 'before' ? (
-                        <>
-                          <img
-                            src={focusedOption.beforeImageUrl}
-                            alt={`Original space before ${focusedOption.title}`}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover"
-                          />
-                          <span className="absolute left-3 top-3 rounded-md bg-[#181C18]/80 px-2.5 py-1 text-xs font-medium text-white">
-                            Original Space Photo
-                          </span>
-                        </>
-                      ) : focusedOption.afterImageUrl ? (
+                      {focusedOption.afterImageUrl ? (
                         <>
                           <img
                             src={focusedOption.afterImageUrl}
@@ -715,7 +927,7 @@ export function LandscapeOptionsGallery({
                     </div>
                   )}
 
-                  {/* Summary + Quick Navigation to Material / Itemized Cost */}
+                  {/* Summary + Quick Navigation to Material & Plant Care */}
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] px-4 py-3 text-xs">
                     <div className="space-y-1 max-w-2xl">
                       <p className="leading-relaxed text-[#384038]">
@@ -738,7 +950,7 @@ export function LandscapeOptionsGallery({
                         onClick={() => setDetailTab('material')}
                         className="whitespace-nowrap"
                       >
-                        Inspect Material
+                        Inspect Materials &amp; Plant Care
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Button>
                     </div>
@@ -746,83 +958,292 @@ export function LandscapeOptionsGallery({
                 </div>
               )}
 
-              {/* TAB 2: MATERIAL (PLANTS, POTS, LIGHTING & DECOR) */}
+              {/* TAB 2: MATERIAL PICTURES + PRICES + PLANT CARE & MAINTENANCE */}
               {detailTab === 'material' && (
-                <div className="space-y-4">
-                  <div className="grid gap-4 md:grid-cols-2">
-                    {/* Plants Column */}
-                    <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] p-4 space-y-3">
-                      <div className="flex items-center justify-between">
+                <div className="space-y-5">
+                  {/* Section A: Materials Used in Rendered Photo (Picture, Price & Details) */}
+                  <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
                         <h5 className="text-xs font-semibold uppercase tracking-[0.1em] text-[#1B3B2B]">
-                          Plants & Placement
+                          Materials Used in Rendered Design
                         </h5>
-                        <span className="text-[11px] text-[#6B746C] font-mono-tabular">
-                          {focusedOption.plants.length} varieties
-                        </span>
+                        <p className="text-[11px] text-[#6B746C] mt-0.5">
+                          Product thumbnails matched to your rendered photo, with
+                          unit pricing &amp; finish details
+                        </p>
                       </div>
-                      <ul className="divide-y divide-[#EAE4D8]">
-                        {focusedOption.plants.map((plant, idx) => (
-                          <li
-                            key={`${plant.name}-${idx}`}
-                            className="flex items-start justify-between gap-3 py-2 first:pt-0 last:pb-0"
-                          >
-                            <div>
-                              <p className="text-xs font-semibold text-[#181C18]">
-                                {plant.name}{' '}
-                                <span className="font-mono-tabular font-normal text-[#5A635B]">
-                                  ×{plant.quantity}
-                                </span>
-                              </p>
-                              <p className="text-[11px] text-[#636C64]">
-                                Paired with {plant.potPairing}
-                              </p>
-                            </div>
-                            <span className="shrink-0 text-[11px] font-medium text-[#4A534B]">
-                              {PLACEMENT_LABELS[plant.placement] || plant.placement}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
+                      <span className="text-[11px] text-[#6B746C] font-mono-tabular">
+                        {focusedOption.decorItems.length} material groups
+                      </span>
                     </div>
 
-                    {/* Pots, Lighting & Decor Column */}
-                    <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h5 className="text-xs font-semibold uppercase tracking-[0.1em] text-[#1B3B2B]">
-                          Pots, Lighting & Decor Materials
-                        </h5>
-                        <span className="text-[11px] text-[#6B746C] font-mono-tabular">
-                          {focusedOption.decorItems.length} item groups
-                        </span>
-                      </div>
-                      <ul className="divide-y divide-[#EAE4D8]">
-                        {focusedOption.decorItems.map((item, idx) => (
+                    <ul className="divide-y divide-[#EAE4D8] rounded-xl border border-[#E6E0D5] bg-white">
+                      {focusedOption.decorItems.map((item, idx) => {
+                        const cacheKey = `${focusedOption.id}::decor::${item.name}`;
+                        const thumb = thumbnails[cacheKey];
+                        const pricing = resolveLinePricing(
+                          item.unitPrice,
+                          item.totalPrice,
+                          item.quantity,
+                          item.name,
+                          focusedOption.costItems
+                        );
+
+                        return (
                           <li
                             key={`${item.name}-${idx}`}
-                            className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0"
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5"
                           >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <Layers className="h-3.5 w-3.5 shrink-0 text-[#C25E3A]" />
-                              <p className="text-xs font-medium text-[#181C18] truncate">
-                                {item.name}
+                            <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                              {/* Material Picture Container */}
+                              <div className="relative h-16 w-16 sm:h-20 sm:w-20 shrink-0 overflow-hidden rounded-xl border border-[#E4DFD4] bg-[#F5F2EA] flex items-center justify-center">
+                                {thumb?.status === 'ready' && thumb.imageUrl ? (
+                                  <img
+                                    src={thumb.imageUrl}
+                                    alt={item.name}
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-cover"
+                                  />
+                                ) : thumb?.status === 'error' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void fetchMaterialThumbnail({
+                                        cacheKey,
+                                        name: item.name,
+                                        category:
+                                          CATEGORY_LABELS[item.category] ||
+                                          item.category,
+                                        details:
+                                          item.details ||
+                                          `${item.category} used in design`,
+                                        styleContext: `${focusedOption.styleLabel} (${focusedOption.title})`,
+                                        afterImageUrl:
+                                          focusedOption.afterImageUrl,
+                                      })
+                                    }
+                                    title="Reload material picture"
+                                    className="flex flex-col items-center justify-center gap-1 p-1 text-[10px] text-[#6B746C] hover:text-[#1B3B2B] cursor-pointer"
+                                  >
+                                    <RefreshCw className="h-4 w-4" />
+                                    <span>Retry</span>
+                                  </button>
+                                ) : (
+                                  <div className="flex flex-col items-center justify-center gap-1 text-[#7B837C]">
+                                    <Loader2 className="h-4 w-4 animate-spin text-[#1B3B2B]" />
+                                    <span className="text-[9px] uppercase tracking-wider">
+                                      Photo
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <p className="text-sm font-semibold text-[#181C18]">
+                                    {item.name}
+                                  </p>
+                                  <span className="text-[11px] font-medium text-[#C25E3A]">
+                                    {CATEGORY_LABELS[item.category]}
+                                  </span>
+                                </div>
+                                <p className="text-xs leading-relaxed text-[#525B53]">
+                                  {item.details ||
+                                    `${CATEGORY_LABELS[item.category]} styled directly in this layout.`}
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Price & Quantity Against Material */}
+                            <div className="flex sm:flex-col items-baseline sm:items-end justify-between gap-1 shrink-0 border-t sm:border-t-0 pt-2 sm:pt-0 border-[#F0ECE4]">
+                              <p className="font-mono-tabular text-sm font-semibold text-[#1B3B2B]">
+                                {pricing.totalPrice > 0
+                                  ? `${focusedOption.currencySymbol}${pricing.totalPrice.toLocaleString()}`
+                                  : 'Included'}
+                              </p>
+                              <p className="font-mono-tabular text-[11px] text-[#6B746C]">
+                                Qty {item.quantity}
+                                {pricing.unitPrice > 0
+                                  ? ` · ${focusedOption.currencySymbol}${pricing.unitPrice.toLocaleString()} ea`
+                                  : ''}
                               </p>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="text-[11px] text-[#6B746C]">
-                                {CATEGORY_LABELS[item.category]}
-                              </span>
-                              <span className="font-mono-tabular text-xs font-semibold text-[#1B3B2B]">
-                                ×{item.quantity}
-                              </span>
-                            </div>
                           </li>
-                        ))}
-                      </ul>
-                      <div className="flex items-center gap-2 rounded-lg border border-[#E6E0D5] bg-white px-3 py-2 text-[11px] text-[#4E574F]">
-                        <Wrench className="h-3.5 w-3.5 shrink-0 text-[#1B3B2B]" />
-                        Includes potting mix, delivery, arrangement, and clean-up
-                        by a local gardening crew.
+                        );
+                      })}
+                    </ul>
+
+                    <div className="flex items-center gap-2 rounded-lg border border-[#E6E0D5] bg-white px-3 py-2 text-[11px] text-[#4E574F]">
+                      <Wrench className="h-3.5 w-3.5 shrink-0 text-[#1B3B2B]" />
+                      Includes potting mix, delivery, arrangement, and clean-up
+                      by a local gardening crew.
+                    </div>
+                  </div>
+
+                  {/* Section B: Plants, Plant Care & Ongoing Maintenance Needed */}
+                  <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h5 className="text-xs font-semibold uppercase tracking-[0.1em] text-[#1B3B2B]">
+                          Plants, Care Guide &amp; Maintenance
+                        </h5>
+                        <p className="text-[11px] text-[#6B746C] mt-0.5">
+                          Watering, fertilizer, light placement, and routine
+                          maintenance for every selected plant
+                        </p>
                       </div>
+                      <span className="text-[11px] text-[#6B746C] font-mono-tabular">
+                        {focusedOption.plants.length} varieties
+                      </span>
+                    </div>
+
+                    <div className="space-y-3">
+                      {focusedOption.plants.map((plant, idx) => {
+                        const cacheKey = `${focusedOption.id}::plant::${plant.name}`;
+                        const thumb = thumbnails[cacheKey];
+                        const pricing = resolveLinePricing(
+                          plant.unitPrice,
+                          plant.totalPrice,
+                          plant.quantity,
+                          plant.name,
+                          focusedOption.costItems
+                        );
+
+                        return (
+                          <div
+                            key={`${plant.name}-${idx}`}
+                            className="rounded-xl border border-[#E6E0D5] bg-white p-3.5 sm:p-4 space-y-3"
+                          >
+                            {/* Top Row: Thumbnail + Name + Placement + Price */}
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                                <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[#E4DFD4] bg-[#F5F2EA] flex items-center justify-center">
+                                  {thumb?.status === 'ready' && thumb.imageUrl ? (
+                                    <img
+                                      src={thumb.imageUrl}
+                                      alt={plant.name}
+                                      referrerPolicy="no-referrer"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  ) : thumb?.status === 'error' ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void fetchMaterialThumbnail({
+                                          cacheKey,
+                                          name: `${plant.name} in ${plant.potPairing}`,
+                                          category: 'Potted Plant',
+                                          details: `${plant.botanicalName || plant.name}, paired with ${plant.potPairing}`,
+                                          styleContext: `${focusedOption.styleLabel} (${focusedOption.title})`,
+                                          afterImageUrl:
+                                            focusedOption.afterImageUrl,
+                                        })
+                                      }
+                                      className="flex flex-col items-center justify-center gap-0.5 text-[10px] text-[#6B746C] hover:text-[#1B3B2B] cursor-pointer"
+                                    >
+                                      <Flower2 className="h-4 w-4 text-[#216342]" />
+                                      <span>Retry</span>
+                                    </button>
+                                  ) : (
+                                    <Loader2 className="h-4 w-4 animate-spin text-[#216342]" />
+                                  )}
+                                </div>
+
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex flex-wrap items-baseline gap-2">
+                                    <h6 className="text-sm font-semibold text-[#181C18]">
+                                      {plant.name}
+                                    </h6>
+                                    {plant.botanicalName && (
+                                      <span className="text-xs italic text-[#636C64]">
+                                        ({plant.botanicalName})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-[#525B53]">
+                                    Placement:{' '}
+                                    <span className="font-medium text-[#1B3B2B]">
+                                      {PLACEMENT_LABELS[plant.placement] ||
+                                        plant.placement}
+                                    </span>{' '}
+                                    · Paired with {plant.potPairing}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex sm:flex-col items-baseline sm:items-end justify-between gap-1 shrink-0">
+                                <p className="font-mono-tabular text-sm font-semibold text-[#1B3B2B]">
+                                  {pricing.totalPrice > 0
+                                    ? `${focusedOption.currencySymbol}${pricing.totalPrice.toLocaleString()}`
+                                    : 'Included'}
+                                </p>
+                                <p className="font-mono-tabular text-[11px] text-[#6B746C]">
+                                  Qty {plant.quantity}
+                                  {pricing.unitPrice > 0
+                                    ? ` · ${focusedOption.currencySymbol}${pricing.unitPrice.toLocaleString()} ea`
+                                    : ''}
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Plant Care & Maintenance Grid */}
+                            <div className="grid gap-2.5 sm:grid-cols-2 border-t border-[#F0ECE4] pt-3 text-xs">
+                              <div className="flex items-start gap-2">
+                                <Droplets className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#256D85]" />
+                                <div>
+                                  <span className="font-semibold text-[#2A302A]">
+                                    Watering:{' '}
+                                  </span>
+                                  <span className="text-[#4F5850]">
+                                    {plant.watering ||
+                                      'Water when top 1–2 inches of soil feel dry.'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-start gap-2">
+                                <Sprout className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#216342]" />
+                                <div>
+                                  <span className="font-semibold text-[#2A302A]">
+                                    Fertilizer:{' '}
+                                  </span>
+                                  <span className="text-[#4F5850]">
+                                    {plant.fertilizer ||
+                                      'Balanced organic feed every 4–6 weeks during active growth.'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-start gap-2">
+                                <Sun className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#C25E3A]" />
+                                <div>
+                                  <span className="font-semibold text-[#2A302A]">
+                                    Light Care:{' '}
+                                  </span>
+                                  <span className="text-[#4F5850]">
+                                    {plant.sunlightCare ||
+                                      `Best suited for ${artifact.lightCondition}.`}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-start gap-2">
+                                <Scissors className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#7A543E]" />
+                                <div>
+                                  <span className="font-semibold text-[#2A302A]">
+                                    Maintenance Needed:{' '}
+                                  </span>
+                                  <span className="text-[#4F5850]">
+                                    {plant.maintenanceNeeded ||
+                                      'Prune yellowed foliage monthly and keep drainage trays clear.'}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -841,113 +1262,219 @@ export function LandscapeOptionsGallery({
                 </div>
               )}
 
-              {/* TAB 3: ITEMIZED COST */}
-              {detailTab === 'cost' && (
-                <div className="overflow-x-auto rounded-xl border border-[#ECE7DD]">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-[#ECE7DD] bg-[#FAF8F4] text-[11px] uppercase tracking-[0.07em] text-[#636C64]">
-                      <tr>
-                        <th className="px-3.5 py-2.5 font-semibold">Item</th>
-                        <th className="px-3 py-2.5 font-semibold">Category</th>
-                        <th className="px-3 py-2.5 font-semibold text-right">
-                          Qty
-                        </th>
-                        <th className="px-3 py-2.5 font-semibold text-right">
-                          Unit
-                        </th>
-                        <th className="px-3.5 py-2.5 font-semibold text-right">
-                          Total
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#F0ECE4] bg-white">
-                      {focusedOption.costItems.map((line, idx) => (
-                        <tr key={`${line.item}-${idx}`}>
-                          <td className="px-3.5 py-2.5">
-                            <p className="font-medium text-[#181C18]">
-                              {line.item}
-                            </p>
-                            {line.notes && (
-                              <p className="text-[11px] text-[#6B746C]">
-                                {line.notes}
-                              </p>
-                            )}
+              {/* TAB 3: ITEMIZED COST (With Remove / Add Back Controls) */}
+              {detailTab === 'cost' && focusedTotals && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] px-3.5 py-2.5 text-xs">
+                    <span className="text-[#525B53]">
+                      Remove any item you do not need—removed items stay marked so you can add them back anytime.
+                    </span>
+                    {focusedTotals.excludedCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreAllCostItems(focusedOption.id)}
+                        className="inline-flex items-center gap-1 font-medium text-[#1B3B2B] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Restore all ({focusedTotals.excludedCount} removed)
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="overflow-x-auto rounded-xl border border-[#ECE7DD]">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-[#ECE7DD] bg-[#FAF8F4] text-[11px] uppercase tracking-[0.07em] text-[#636C64]">
+                        <tr>
+                          <th className="px-3.5 py-2.5 font-semibold">Item</th>
+                          <th className="px-3 py-2.5 font-semibold">Category</th>
+                          <th className="px-3 py-2.5 font-semibold text-right">
+                            Qty
+                          </th>
+                          <th className="px-3 py-2.5 font-semibold text-right">
+                            Unit
+                          </th>
+                          <th className="px-3 py-2.5 font-semibold text-right">
+                            Total
+                          </th>
+                          <th className="px-3.5 py-2.5 font-semibold text-right">
+                            Action
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0ECE4] bg-white">
+                        {focusedOption.costItems.map((line, idx) => {
+                          const removed = Boolean(line.excluded);
+                          return (
+                            <tr
+                              key={`${line.item}-${idx}`}
+                              className={
+                                removed
+                                  ? 'bg-[#F5F3EE] text-[#8C948C] transition-colors'
+                                  : 'bg-white transition-colors'
+                              }
+                            >
+                              <td className="px-3.5 py-2.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <p
+                                    className={`font-medium ${
+                                      removed
+                                        ? 'line-through text-[#7B827B]'
+                                        : 'text-[#181C18]'
+                                    }`}
+                                  >
+                                    {line.item}
+                                  </p>
+                                  {removed && (
+                                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9A4B35]">
+                                      Removed
+                                    </span>
+                                  )}
+                                </div>
+                                {line.notes && (
+                                  <p
+                                    className={`text-[11px] ${
+                                      removed ? 'text-[#969D96]' : 'text-[#6B746C]'
+                                    }`}
+                                  >
+                                    {line.notes}
+                                  </p>
+                                )}
+                              </td>
+                              <td
+                                className={`px-3 py-2.5 ${
+                                  removed ? 'text-[#8C948C]' : 'text-[#5A635B]'
+                                }`}
+                              >
+                                {CATEGORY_LABELS[line.category] || line.category}
+                              </td>
+                              <td
+                                className={`px-3 py-2.5 text-right font-mono-tabular ${
+                                  removed ? 'text-[#8C948C]' : 'text-[#2A302A]'
+                                }`}
+                              >
+                                {line.quantity}
+                              </td>
+                              <td
+                                className={`px-3 py-2.5 text-right font-mono-tabular ${
+                                  removed ? 'text-[#8C948C]' : 'text-[#5A635B]'
+                                }`}
+                              >
+                                {focusedOption.currencySymbol}
+                                {line.unitPrice.toLocaleString()}
+                              </td>
+                              <td
+                                className={`px-3.5 py-2.5 text-right font-mono-tabular font-semibold ${
+                                  removed
+                                    ? 'line-through text-[#8C948C]'
+                                    : 'text-[#181C18]'
+                                }`}
+                              >
+                                {focusedOption.currencySymbol}
+                                {line.totalPrice.toLocaleString()}
+                              </td>
+                              <td className="px-3.5 py-2.5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleToggleCostItem(focusedOption.id, idx)
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                                    removed
+                                      ? 'border-[#1B3B2B] bg-white text-[#1B3B2B] hover:bg-[#EEF4F0]'
+                                      : 'border-[#DFD9CC] bg-[#FAF8F4] text-[#525B53] hover:border-[#D9A7A0] hover:bg-[#FDF4F2] hover:text-[#B9382C]'
+                                  }`}
+                                >
+                                  {removed ? (
+                                    <>
+                                      <Plus className="h-3 w-3" />
+                                      Add Back
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Trash2 className="h-3 w-3" />
+                                      Remove
+                                    </>
+                                  )}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                      <tfoot className="border-t border-[#DFD9CC] bg-[#FAF8F4]">
+                        <tr>
+                          <td
+                            colSpan={4}
+                            className="px-3.5 py-2.5 text-right font-semibold text-[#181C18]"
+                          >
+                            Estimated Complete Scaping Total (
+                            {focusedOption.currencyCode})
                           </td>
-                          <td className="px-3 py-2.5 text-[#5A635B]">
-                            {CATEGORY_LABELS[line.category] || line.category}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular text-[#2A302A]">
-                            {line.quantity}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular text-[#5A635B]">
+                          <td className="px-3.5 py-2.5 text-right font-mono-tabular text-sm font-semibold text-[#1B3B2B]">
                             {focusedOption.currencySymbol}
-                            {line.unitPrice.toLocaleString()}
+                            {focusedTotals.adjustedTotal.toLocaleString()}
                           </td>
-                          <td className="px-3.5 py-2.5 text-right font-mono-tabular font-semibold text-[#181C18]">
-                            {focusedOption.currencySymbol}
-                            {line.totalPrice.toLocaleString()}
+                          <td className="px-3.5 py-2.5 text-right text-[11px] text-[#6B746C] font-mono-tabular">
+                            {focusedTotals.activeCount}/{focusedOption.costItems.length} active
                           </td>
                         </tr>
-                      ))}
-                    </tbody>
-                    <tfoot className="border-t border-[#DFD9CC] bg-[#FAF8F4]">
-                      <tr>
-                        <td
-                          colSpan={4}
-                          className="px-3.5 py-2.5 text-right font-semibold text-[#181C18]"
-                        >
-                          Estimated Complete Scaping Total ({focusedOption.currencyCode})
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-mono-tabular text-sm font-semibold text-[#1B3B2B]">
-                          {focusedOption.currencySymbol}
-                          {focusedOption.estimatedTotal.toLocaleString()}
-                        </td>
-                      </tr>
-                      <tr className="border-t border-[#ECE7DD]">
-                        <td
-                          colSpan={4}
-                          className="px-3.5 py-2 text-right text-[#636C64]"
-                        >
-                          Refundable Token Deposit to Dispatch Gardener (15%)
-                        </td>
-                        <td className="px-3.5 py-2 text-right font-mono-tabular font-semibold text-[#C25E3A]">
-                          {focusedOption.currencySymbol}
-                          {focusedOption.tokenDepositAmount.toLocaleString()}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
+                        <tr className="border-t border-[#ECE7DD]">
+                          <td
+                            colSpan={4}
+                            className="px-3.5 py-2 text-right text-[#636C64]"
+                          >
+                            Refundable Token Deposit to Dispatch Gardener (15%)
+                          </td>
+                          <td className="px-3.5 py-2 text-right font-mono-tabular font-semibold text-[#C25E3A]">
+                            {focusedOption.currencySymbol}
+                            {focusedTotals.adjustedToken.toLocaleString()}
+                          </td>
+                          <td />
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>
 
             {/* Bottom Booking & Actions Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#ECE7DD] bg-[#FAF8F4] px-4 py-3.5 sm:px-5">
-              <div className="flex flex-wrap items-center gap-2">
-                {onFindNurseries && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => onFindNurseries(artifact.city)}
-                    className="whitespace-nowrap"
-                  >
-                    <MapPin className="h-3.5 w-3.5" />
-                    View Nurseries in {artifact.city}
-                  </Button>
+              <div className="text-xs text-[#525B53]">
+                {focusedTotals && focusedTotals.excludedCount > 0 && (
+                  <span>
+                    <strong className="font-mono-tabular text-[#181C18]">
+                      {focusedTotals.activeCount}
+                    </strong>{' '}
+                    of {focusedOption.costItems.length} items selected · Total{' '}
+                    <strong className="font-mono-tabular text-[#1B3B2B]">
+                      {focusedOption.currencySymbol}
+                      {focusedTotals.adjustedTotal.toLocaleString()}
+                    </strong>
+                  </span>
                 )}
               </div>
-
               <Button
                 type="button"
                 size="sm"
                 variant="primary"
+                disabled={Boolean(focusedTotals && focusedTotals.activeCount === 0)}
                 onClick={() =>
-                  onSelectAndFinalize(focusedOption, artifact.city)
+                  onSelectAndFinalize(
+                    focusedTotals
+                      ? {
+                          ...focusedOption,
+                          estimatedTotal: focusedTotals.adjustedTotal,
+                          tokenDepositAmount: focusedTotals.adjustedToken,
+                        }
+                      : focusedOption,
+                    artifact.city
+                  )
                 }
                 className="px-4 whitespace-nowrap"
               >
-                Finalize Layout {formatOptionNum(focusedOption.optionNumber)} & Book Gardener
+                Finalize Layout {formatOptionNum(focusedOption.optionNumber)} &amp;
+                Book Gardener
                 <ArrowRight className="h-3.5 w-3.5" />
               </Button>
             </div>

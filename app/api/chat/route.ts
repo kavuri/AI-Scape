@@ -1,18 +1,15 @@
 import { NextResponse } from 'next/server';
 import { Type, type FunctionDeclaration } from '@google/genai';
 import {
-  attachCuratedNurseryTips,
   executeEditBalconyImage,
   executeGenerateDesignPlan,
   executeGenerateLandscapeOptions,
   formatGeminiError,
   getGeminiClient,
 } from '@/lib/gemini';
-import { searchLocalNurseriesViaPlacesApi } from '@/lib/places';
 import type {
   ChatArtifact,
   ChatHistoryTurn,
-  NurseryMapArtifact,
   ToolExecutionTrace,
 } from '@/lib/types';
 
@@ -105,23 +102,6 @@ const generateDesignPlanDeclaration: FunctionDeclaration = {
   },
 };
 
-const findLocalNurseriesDeclaration: FunctionDeclaration = {
-  name: 'findLocalNurseries',
-  description:
-    'Searches real nearby plant nurseries and garden centers using Google Places API (New) and renders an interactive map with ratings, coordinates, and curated buying tips.',
-  parameters: {
-    type: Type.OBJECT,
-    properties: {
-      locationQuery: {
-        type: Type.STRING,
-        description:
-          'Neighborhood, landmark, or city query, e.g. "plant nurseries near Lalbagh, Bengaluru" or "garden centers in Austin, TX".',
-      },
-    },
-    required: ['locationQuery'],
-  },
-};
-
 export async function POST(req: Request) {
   try {
     const body = (await req.json()) as ChatRequestBody;
@@ -129,7 +109,7 @@ export async function POST(req: Request) {
 
     if (!userMessage && !body.activeImageBase64) {
       return NextResponse.json(
-        { error: 'Please enter a message or upload a balcony photo.' },
+        { error: 'Please enter a message or upload a space photo.' },
         { status: 400 }
       );
     }
@@ -143,13 +123,10 @@ export async function POST(req: Request) {
       '1. generateLandscapeOptions(stylePreference, lightCondition, constraints, city): PRIMARY DEFAULT TOOL whenever a space photo IS uploaded and the user asks for options, ideas, landscaping designs, makeover concepts, plant/pot/cost suggestions, or uploads a photo asking what to do with the space. It renders 9 spatially distinct pictorial layout options of their exact space at once along with materials and localized itemized costs.',
       '2. editBalconyImage(editInstructions): Call ONLY when a photo is uploaded and the user asks for one single targeted visual tweak (e.g., "just add fairy lights to the railing") rather than multiple options.',
       '3. generateDesignPlan(lightCondition, constraints, city): Call ONLY when NO photo is uploaded yet, or when the user explicitly asks for a text-only/tabular plan without visual previews.',
-      '4. findLocalNurseries(locationQuery): Call whenever the user asks where to buy plants, pots, or garden supplies, or asks for nurseries near a neighborhood/landmark/city.',
       '',
       'CRITICAL ROUTING RULES:',
       '- Whenever an active photo IS uploaded and the user asks for "options", "ideas", "landscaping", "makeover", "decorate", "plants and pots", or "more options", ALWAYS call generateLandscapeOptions — NEVER answer with only generateDesignPlan (tabular text) when a photo is uploaded!',
-      '- You may also combine tools when relevant (e.g. generateLandscapeOptions + findLocalNurseries if the user asks for options AND nearby nurseries).',
-      '- Never invent nursery names, ratings, addresses, or coordinates in text — always call findLocalNurseries so real Google Places API data is displayed.',
-      '- If the user asks for pictorial options on their space but no photo has been uploaded yet, politely ask them to upload a photo via Upload Photo at the top-right (or select a sample balcony photo).',
+      '- If the user asks for pictorial options on their space but no photo has been uploaded yet, politely ask them to upload a photo in the center canvas / Upload Photo button (or choose a sample space from the side panel).',
       '- Keep conversational text crisp (2-3 sentences) because rich interactive pictorial cards, cost breakdowns, and booking flows render directly below your message.',
       `- Current workspace context: ${body.activeImageBase64 ? 'A space photo IS uploaded and ready for generateLandscapeOptions (9 pictorial layout options) or editBalconyImage.' : 'No photo is uploaded yet.'} Default city hint: ${body.activeCity || 'Bengaluru, India'}. Default light hint: ${body.activeLightCondition || 'medium indirect light'}.`,
     ].join('\n');
@@ -181,7 +158,7 @@ export async function POST(req: Request) {
     currentParts.push({
       text:
         userMessage ||
-        'Generate 3 distinct pictorial landscaping options for this uploaded space, including plants, pots, decor items, and localized scaping costs.',
+        'Generate 9 distinct pictorial landscaping options at once for this uploaded space, including plants, pots, decor items, and localized scaping costs.',
     });
 
     contents.push({
@@ -201,7 +178,6 @@ export async function POST(req: Request) {
               generateLandscapeOptionsDeclaration,
               editBalconyImageDeclaration,
               generateDesignPlanDeclaration,
-              findLocalNurseriesDeclaration,
             ],
           },
         ],
@@ -234,7 +210,7 @@ export async function POST(req: Request) {
                     args: {
                       stylePreference:
                         userMessage ||
-                        '3 distinct pictorial landscaping options tailored to this space',
+                        '9 distinct pictorial landscaping options tailored to this space',
                       lightCondition:
                         (c.args as Record<string, unknown> | undefined)
                           ?.lightCondition ||
@@ -261,7 +237,7 @@ export async function POST(req: Request) {
                   args: {
                     stylePreference:
                       userMessage ||
-                      '3 distinct pictorial landscaping options tailored to this space',
+                      '9 distinct pictorial landscaping options tailored to this space',
                     lightCondition:
                       body.activeLightCondition || 'medium indirect light',
                     constraints: userMessage,
@@ -276,7 +252,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         reply:
           firstResponse.text ||
-          'Upload a photo of your balcony or corner to generate 3 pictorial landscaping options with plants, pots, costs, and gardener booking.',
+          'Upload a photo of your balcony or corner to generate 9 pictorial landscaping options with plants, pots, costs, and gardener booking.',
         artifacts: [],
         toolTraces: [],
         quotaExceeded: false,
@@ -297,7 +273,7 @@ export async function POST(req: Request) {
         const stylePreference = String(
           args.stylePreference ||
             userMessage ||
-            '3 distinct landscaping styles tailored to this space'
+            '9 distinct landscaping styles tailored to this space'
         );
         const lightCondition = String(
           args.lightCondition || body.activeLightCondition || 'medium indirect light'
@@ -317,7 +293,7 @@ export async function POST(req: Request) {
               response: {
                 ok: false,
                 error:
-                  'No space photo is uploaded yet. Ask the user to upload a photo or pick a sample space to generate 3 pictorial landscaping options.',
+                  'No space photo is uploaded yet. Ask the user to upload a photo or pick a sample space from the side panel to generate 9 pictorial landscaping options.',
               },
             },
           });
@@ -346,7 +322,7 @@ export async function POST(req: Request) {
                 ? `Rendered ${renderedCount} pictorial landscaping options with plants, pots & ${gallery.options[0]?.currencyCode || ''} costs`
                 : renderedCount > 0
                   ? `Rendered ${renderedCount} of ${gallery.options.length} pictorial options (retry available on remaining)`
-                  : 'Designed 3 options, but image rendering hit an error — retry available per card',
+                  : 'Designed 9 options, but image rendering hit an error — retry available per card',
           });
           functionResponseParts.push({
             functionResponse: {
@@ -496,83 +472,6 @@ export async function POST(req: Request) {
               response: {
                 ok: false,
                 error: formatted.message,
-              },
-            },
-          });
-        }
-      } else if (call.name === 'findLocalNurseries') {
-        const locationQuery = String(
-          args.locationQuery || body.activeCity || userMessage
-        );
-
-        const searchResult = await searchLocalNurseriesViaPlacesApi(locationQuery);
-        if (searchResult.quotaExceeded) {
-          quotaExceeded = true;
-        }
-
-        if (searchResult.error) {
-          toolTraces.push({
-            name: 'findLocalNurseries',
-            status: 'error',
-            summary: searchResult.error,
-          });
-          functionResponseParts.push({
-            functionResponse: {
-              name: 'findLocalNurseries',
-              response: {
-                ok: false,
-                quotaExceeded: Boolean(searchResult.quotaExceeded),
-                error: searchResult.error,
-              },
-            },
-          });
-        } else if (searchResult.places.length === 0 || !searchResult.center) {
-          toolTraces.push({
-            name: 'findLocalNurseries',
-            status: 'success',
-            summary: `No nurseries found matching "${locationQuery}"`,
-          });
-          functionResponseParts.push({
-            functionResponse: {
-              name: 'findLocalNurseries',
-              response: {
-                ok: true,
-                count: 0,
-                message: `No nurseries matched "${locationQuery}". Suggest broadening the neighborhood or city name.`,
-              },
-            },
-          });
-        } else {
-          const enriched = await attachCuratedNurseryTips(
-            searchResult.places,
-            locationQuery,
-            userMessage
-          );
-          const mapArtifact: NurseryMapArtifact = {
-            id: `map-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            type: 'nursery_map',
-            title: `Local Nurseries near ${locationQuery}`,
-            locationQuery,
-            center: searchResult.center,
-            nurseries: enriched,
-          };
-          artifacts.push(mapArtifact);
-          toolTraces.push({
-            name: 'findLocalNurseries',
-            status: 'success',
-            summary: `Mapped ${enriched.length} verified nurseries via Google Places API`,
-          });
-          functionResponseParts.push({
-            functionResponse: {
-              name: 'findLocalNurseries',
-              response: {
-                ok: true,
-                count: enriched.length,
-                topNurseries: enriched.slice(0, 4).map((n) => ({
-                  name: n.name,
-                  rating: n.rating,
-                  address: n.shortAddress || n.formattedAddress,
-                })),
               },
             },
           });

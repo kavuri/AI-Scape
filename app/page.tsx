@@ -20,11 +20,11 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { BeforeAfterSlider } from '@/components/BeforeAfterSlider';
 import { CostBreakdownTable } from '@/components/CostBreakdownTable';
-import { NurseryMapCard } from '@/components/NurseryMapCard';
 import { LandscapeOptionsGallery } from '@/components/LandscapeOptionsGallery';
 import { FinalizeOrderModal } from '@/components/FinalizeOrderModal';
 import {
   StudioWorkspacePanel,
+  type SampleSpaceOption,
   type StudioPanelTab,
 } from '@/components/StudioWorkspacePanel';
 import type {
@@ -34,8 +34,6 @@ import type {
   DesignPlanArtifact,
   DispatchedWorkOrder,
   LandscapeOptionItem,
-  LandscapeOptionsArtifact,
-  NurseryMapArtifact,
   SavedDesignSnapshot,
   ToolExecutionTrace,
 } from '@/lib/types';
@@ -43,14 +41,14 @@ import type {
 const SAVED_DESIGNS_KEY = 'ai-scape-saved-designs-v1';
 const WORK_ORDERS_KEY = 'ai-scape-work-orders-v1';
 
-const SAMPLE_SPACES = [
+const SAMPLE_SPACES: SampleSpaceOption[] = [
   {
     id: 'balcony',
     label: 'Apartment Balcony',
     subtitle: 'Compact concrete railing & tiled floor',
     imagePath: '/images/sample_balcony_before_1796476649148.jpg',
     defaultPrompt:
-      'Show me 9 pictorial landscaping layout options at once for this balcony with plants, pots, decor materials, and itemized scaping costs.',
+      'Give this balcony a thick tropical look with hanging pots along the railing, plus a few clean minimalist stone-pot layouts, warm lanterns, and itemized costs.',
   },
   {
     id: 'courtyard',
@@ -58,27 +56,7 @@ const SAMPLE_SPACES = [
     subtitle: 'Partial shade stone patio wall',
     imagePath: '/images/sample_courtyard_before_1796476650586.jpg',
     defaultPrompt:
-      'Give me 9 distinct pictorial garden layout options at once for this courtyard with layered plants, planters, decor, and itemized costs.',
-  },
-];
-
-const QUICK_STARTERS = [
-  {
-    title: '9 Pictorial Layout Options',
-    prompt:
-      'Show me 9 distinct pictorial landscaping layout options at once for this balcony with recommended plants, pots, decor materials, and itemized scaping costs.',
-    requiresPhoto: true,
-  },
-  {
-    title: 'Localized Plan & Budget',
-    prompt:
-      'Design a low-light balcony garden in Bengaluru under ₹8,000 with no furniture—include hanging, railing, and floor plants with an itemized cost table.',
-    requiresPhoto: false,
-  },
-  {
-    title: 'Nearby Nursery Map',
-    prompt: 'Show me plant nurseries near Lalbagh, Bengaluru with buying tips.',
-    requiresPhoto: false,
+      'Show styles from a lush tropical wall with hanging ferns and terracotta planters to a clean architectural look with sleek pots, pebble borders, and full plant care.',
   },
 ];
 
@@ -135,7 +113,13 @@ export default function AiScapePage() {
   // Active site context
   const [activeImageDataUrl, setActiveImageDataUrl] = useState<string | null>(null);
   const [pendingUploadDataUrl, setPendingUploadDataUrl] = useState<string | null>(null);
+  const [selectedSampleId, setSelectedSampleId] = useState<string | null>(null);
+  const [centerDragOver, setCenterDragOver] = useState(false);
   const [activeCity, setActiveCity] = useState('Bengaluru, India');
+  const [activeCoordinates, setActiveCoordinates] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
   const [activeLightCondition, setActiveLightCondition] = useState('medium indirect light');
   const [locatingGps, setLocatingGps] = useState(false);
 
@@ -148,8 +132,6 @@ export default function AiScapePage() {
     useState<BeforeAfterArtifact | null>(null);
   const [latestDesignPlan, setLatestDesignPlan] =
     useState<DesignPlanArtifact | null>(null);
-  const [latestNurseryMap, setLatestNurseryMap] =
-    useState<NurseryMapArtifact | null>(null);
   const [savedDesigns, setSavedDesigns] = useState<SavedDesignSnapshot[]>([]);
   const [savedPlanIds, setSavedPlanIds] = useState<Record<string, boolean>>({});
   const [workOrders, setWorkOrders] = useState<DispatchedWorkOrder[]>([]);
@@ -414,34 +396,36 @@ export default function AiScapePage() {
   const handleFileSelection = useCallback(async (file: File) => {
     if (!file.type.startsWith('image/')) return;
     const dataUrl = await fileToDataUrl(file);
+    setSelectedSampleId(null);
     setActiveImageDataUrl(dataUrl);
     setPendingUploadDataUrl(dataUrl);
   }, []);
 
-  const handleLoadSample = useCallback(
-    async (sample: (typeof SAMPLE_SPACES)[number], autoPrompt = false) => {
-      try {
-        const dataUrl = await urlToDataUrl(sample.imagePath);
-        setActiveImageDataUrl(dataUrl);
-        setPendingUploadDataUrl(dataUrl);
-        if (autoPrompt) {
-          setInputValue(sample.defaultPrompt);
-        }
-      } catch {
-        // ignore sample fetch issue
-      }
-    },
-    []
-  );
+  const handleLoadSample = useCallback(async (sample: SampleSpaceOption) => {
+    try {
+      const dataUrl = await urlToDataUrl(sample.imagePath);
+      setSelectedSampleId(sample.id);
+      setActiveImageDataUrl(dataUrl);
+      setPendingUploadDataUrl(dataUrl);
+      setInputValue(sample.defaultPrompt);
+      setMobileInspectorOpen(false);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+    } catch {
+      // ignore sample fetch issue
+    }
+  }, []);
 
   const handleDetectGps = useCallback(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
     setLocatingGps(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        const lat = pos.coords.latitude.toFixed(4);
-        const lng = pos.coords.longitude.toFixed(4);
-        setActiveCity(`Near ${lat}, ${lng}`);
+        const lat = Number(pos.coords.latitude.toFixed(5));
+        const lng = Number(pos.coords.longitude.toFixed(5));
+        setActiveCity(`Near ${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+        setActiveCoordinates({ lat, lng });
         setLocatingGps(false);
       },
       () => {
@@ -480,14 +464,7 @@ export default function AiScapePage() {
       setPendingUploadDataUrl(null);
       setIsSending(true);
 
-      const lower = userMessage.content.toLowerCase();
-      if (
-        lower.includes('nurser') ||
-        lower.includes('where to buy') ||
-        lower.includes('shop')
-      ) {
-        setLoadingStage('Searching verified local nurseries via Google Places...');
-      } else if (imageForTurn) {
+      if (imageForTurn) {
         setLoadingStage(
           'Rendering all 9 pictorial layout options for your space...'
         );
@@ -567,8 +544,6 @@ export default function AiScapePage() {
           } else if (artifact.type === 'design_plan') {
             setLatestDesignPlan(artifact);
             if (artifact.city) setActiveCity(artifact.city);
-          } else if (artifact.type === 'nursery_map') {
-            setLatestNurseryMap(artifact);
           }
         }
 
@@ -714,9 +689,11 @@ export default function AiScapePage() {
     setMessages([]);
     setInspectedBeforeAfter(null);
     setLatestDesignPlan(null);
-    setLatestNurseryMap(null);
     setPendingUploadDataUrl(null);
   };
+
+  const selectedSample =
+    SAMPLE_SPACES.find((s) => s.id === selectedSampleId) || null;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F6F4EE]">
@@ -821,95 +798,156 @@ export default function AiScapePage() {
           <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
             <div className="mx-auto max-w-4xl space-y-6">
               {messages.length === 0 ? (
-                /* Crisp Editorial Welcome Canvas */
-                <div className="py-4 sm:py-8 space-y-8">
-                  <div className="space-y-3">
+                /* Dedicated Center Stage: Upload Place Photo OR Start From Selected Sample */
+                <div className="py-4 sm:py-8 space-y-6">
+                  <div className="space-y-2.5 text-center sm:text-left">
                     <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#C25E3A]">
                       Interactive Landscape Studio
                     </p>
                     <h1 className="font-display text-3xl sm:text-4xl font-medium tracking-tight text-[#181C18] leading-[1.15]">
-                      Compare pictorial layout options on your space, then pick
-                      a design you love.
+                      Compare 9 pictorial layout options on your space.
                     </h1>
-                    <p className="max-w-2xl text-sm sm:text-base leading-relaxed text-[#525B53]">
-                      Use Upload Photo at the top-right to generate all 9
-                      distinct spatial layouts at once—then browse freely across
-                      sets of 3 with zero wait. Click any design to scroll to its
-                      enlarged picture, materials, and itemized costs.
+                    <p className="max-w-2xl text-sm leading-relaxed text-[#525B53]">
+                      Upload a photo of your place in the center below, or
+                      select one of the sample spaces on the side panel to begin
+                      landscaping.
                     </p>
                   </div>
 
-                  {/* Sample Space Starters */}
-                  <section className="space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <h2 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
-                        Start With a Sample Space
-                      </h2>
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      {SAMPLE_SPACES.map((sample) => (
-                        <button
-                          key={sample.id}
-                          type="button"
-                          onClick={() => void handleLoadSample(sample, true)}
-                          className="group overflow-hidden rounded-2xl border border-[#E4DFD4] bg-white text-left transition-all hover:border-[#1B3B2B] hover:shadow-sm cursor-pointer"
-                        >
-                          <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#EAE5DC]">
-                            <img
-                              src={sample.imagePath}
-                              alt={sample.label}
-                              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                            />
-                            <span className="absolute bottom-2.5 left-2.5 rounded-md bg-[#181C18]/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
-                              Load Sample Photo
-                            </span>
-                          </div>
-                          <div className="p-3.5">
-                            <p className="text-sm font-semibold text-[#181C18]">
-                              {sample.label}
-                            </p>
-                            <p className="text-xs text-[#6B746C] mt-0.5">
-                              {sample.subtitle}
-                            </p>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
+                  {activeImageDataUrl ? (
+                    /* Selected or Uploaded Space Photo Ready in Center */
+                    <section className="overflow-hidden rounded-2xl border border-[#DFD9CC] bg-white shadow-2xs">
+                      <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#ECE7DD]">
+                        <img
+                          src={activeImageDataUrl}
+                          alt={
+                            selectedSample
+                              ? selectedSample.label
+                              : 'Place photo ready for landscaping'
+                          }
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                        <div className="absolute right-3 top-3 flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="subtle"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="bg-white/92 text-[#181C18] shadow-xs hover:bg-white whitespace-nowrap"
+                          >
+                            Change Photo
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="subtle"
+                            onClick={() => {
+                              setActiveImageDataUrl(null);
+                              setPendingUploadDataUrl(null);
+                              setSelectedSampleId(null);
+                            }}
+                            className="bg-white/92 text-[#181C18] shadow-xs hover:bg-white whitespace-nowrap"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            Clear
+                          </Button>
+                        </div>
+                      </div>
 
-                  {/* Curated Tool-Trigger Prompts */}
-                  <section className="space-y-2.5">
-                    <h2 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
-                      Try an Architectural Prompt
-                    </h2>
-                    <div className="grid gap-2.5 sm:grid-cols-3">
-                      {QUICK_STARTERS.map((starter) => (
-                        <button
-                          key={starter.title}
+                      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#ECE7DD] bg-[#FAF8F4] px-5 py-4">
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="text-sm font-semibold text-[#181C18]">
+                            {selectedSample
+                              ? `${selectedSample.label} (Sample)`
+                              : 'Uploaded Space Photo'}
+                          </p>
+                          <p className="text-xs text-[#5B635C]">
+                            {activeCity} · {activeLightCondition} · Ready to
+                            generate 9 layout designs
+                          </p>
+                        </div>
+
+                        <Button
                           type="button"
-                          onClick={async () => {
-                            if (starter.requiresPhoto && !activeImageDataUrl) {
-                              const sampleUrl = await urlToDataUrl(
-                                SAMPLE_SPACES[0].imagePath
-                              );
-                              setActiveImageDataUrl(sampleUrl);
-                              void sendMessage(starter.prompt, sampleUrl);
-                            } else {
-                              void sendMessage(starter.prompt);
-                            }
-                          }}
-                          className="flex flex-col justify-between rounded-2xl border border-[#E4DFD4] bg-white p-4 text-left transition-colors hover:border-[#1B3B2B] hover:bg-[#FAFBF9] cursor-pointer"
+                          size="md"
+                          variant="primary"
+                          disabled={isSending}
+                          onClick={() =>
+                            void sendMessage(
+                              inputValue.trim() ||
+                                selectedSample?.defaultPrompt ||
+                                `Show me 9 distinct pictorial landscaping layout options at once for this photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor materials, and itemized scaping costs.`,
+                              activeImageDataUrl
+                            )
+                          }
+                          className="whitespace-nowrap shrink-0"
                         >
-                          <p className="text-xs font-semibold text-[#1B3B2B]">
-                            {starter.title}
-                          </p>
-                          <p className="mt-1.5 text-xs leading-relaxed text-[#525B53]">
-                            “{starter.prompt}”
-                          </p>
-                        </button>
-                      ))}
+                          <Sparkles className="h-4 w-4" />
+                          Start Landscaping · Generate 9 Options
+                        </Button>
+                      </div>
+                    </section>
+                  ) : (
+                    /* Clean Empty Center Drop & Upload Canvas */
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => fileInputRef.current?.click()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          fileInputRef.current?.click();
+                        }
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        if (!centerDragOver) setCenterDragOver(true);
+                      }}
+                      onDragLeave={(e) => {
+                        if (e.currentTarget.contains(e.relatedTarget as Node)) {
+                          return;
+                        }
+                        setCenterDragOver(false);
+                      }}
+                      onDrop={async (e) => {
+                        e.preventDefault();
+                        setCenterDragOver(false);
+                        const file = e.dataTransfer.files?.[0];
+                        if (file) await handleFileSelection(file);
+                      }}
+                      className={`flex min-h-[320px] sm:min-h-[370px] flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-colors cursor-pointer ${
+                        centerDragOver
+                          ? 'border-[#1B3B2B] bg-[#EEF3EF]'
+                          : 'border-[#CFC9BC] bg-white hover:border-[#1B3B2B] hover:bg-[#FAFBF9]'
+                      }`}
+                    >
+                      <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#EEF2EE] text-[#1B3B2B]">
+                        <ImagePlus className="h-7 w-7" />
+                      </div>
+                      <h2 className="font-display text-xl sm:text-2xl font-medium text-[#181C18]">
+                        Upload a picture of a place for landscaping
+                      </h2>
+                      <p className="mt-2 max-w-md text-xs sm:text-sm leading-relaxed text-[#5B635C]">
+                        Click here or drop a photo of your balcony, courtyard,
+                        patio, or indoor corner—or choose a sample space from the
+                        side panel.
+                      </p>
+                      <Button
+                        type="button"
+                        size="md"
+                        variant="primary"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          fileInputRef.current?.click();
+                        }}
+                        className="mt-6 whitespace-nowrap"
+                      >
+                        <ImagePlus className="h-4 w-4" />
+                        Choose Space Photo
+                      </Button>
                     </div>
-                  </section>
+                  )}
                 </div>
               ) : (
                 /* Active Conversational Stream with Dynamic Artifact Cards */
@@ -992,11 +1030,6 @@ export default function AiScapePage() {
                                       setInspectedBeforeAfter(ba);
                                       setInspectorTab('studio');
                                     }}
-                                    onFindNurseries={(city) =>
-                                      void sendMessage(
-                                        `Show me verified plant nurseries near ${city} where I can buy these plants and planters`
-                                      )
-                                    }
                                   />
                                 );
                               }
@@ -1021,19 +1054,6 @@ export default function AiScapePage() {
                                     onSave={(plan) =>
                                       handleSaveDesignSnapshot(plan)
                                     }
-                                    onFindNurseries={(city) =>
-                                      void sendMessage(
-                                        `Show me verified plant nurseries near ${city} where I can buy these plants and planters`
-                                      )
-                                    }
-                                  />
-                                );
-                              }
-                              if (artifact.type === 'nursery_map') {
-                                return (
-                                  <NurseryMapCard
-                                    key={artifact.id}
-                                    artifact={artifact}
                                   />
                                 );
                               }
@@ -1072,8 +1092,8 @@ export default function AiScapePage() {
               }}
               className="mx-auto max-w-4xl space-y-2.5"
             >
-              {/* Attached Photo Preview Strip with 1-Click 9 Pictorial Options CTA */}
-              {pendingUploadDataUrl && (
+              {/* Attached Photo Preview Strip (shown when attaching a photo mid-conversation) */}
+              {messages.length > 0 && pendingUploadDataUrl && (
                 <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#E4DFD4] bg-white p-2 pr-3">
                   <img
                     src={pendingUploadDataUrl}
@@ -1137,7 +1157,7 @@ export default function AiScapePage() {
                     )}
                     <span className="truncate font-medium">
                       {dictationState === 'recording'
-                        ? 'Listening... keep holding while speaking, release to insert text'
+                        ? 'Listening (you can speak in your local language)... release mic to insert text'
                         : dictationState === 'transcribing'
                           ? 'Transcribing speech into chat box...'
                           : dictationError}
@@ -1156,82 +1176,93 @@ export default function AiScapePage() {
                 </div>
               )}
 
-              <div className="flex items-end gap-2">
-                <div className="flex items-center pb-0.5">
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant={dictationState === 'recording' ? 'accent' : 'outline'}
-                    disabled={isSending || dictationState === 'transcribing'}
-                    onPointerDown={(e) => {
-                      if (e.pointerType === 'mouse' && e.button !== 0) return;
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                {/* Primary Hero Voice Control (Press & Hold) */}
+                <button
+                  type="button"
+                  disabled={isSending || dictationState === 'transcribing'}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'mouse' && e.button !== 0) return;
+                    e.preventDefault();
+                    void startDictation();
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
                       e.preventDefault();
                       void startDictation();
-                    }}
+                    }
+                  }}
+                  onKeyUp={(e) => {
+                    if (e.key === ' ' || e.key === 'Enter') {
+                      e.preventDefault();
+                      stopDictationAndTranscribe();
+                    }
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className={`inline-flex h-12 shrink-0 items-center justify-center gap-2.5 rounded-xl px-5 text-sm font-semibold shadow-sm select-none touch-none transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap ${
+                    dictationState === 'recording'
+                      ? 'bg-[#B9382C] text-white scale-[1.02] ring-4 ring-[#C25E3A]/30'
+                      : dictationState === 'transcribing'
+                        ? 'bg-[#1B3B2B] text-white'
+                        : 'bg-[#C25E3A] text-white hover:bg-[#AE5130]'
+                  }`}
+                  title="Press and hold to speak in English or any local language"
+                  aria-label="Hold to speak your landscaping request in any local language"
+                >
+                  {dictationState === 'transcribing' ? (
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                  ) : (
+                    <Mic
+                      className={`h-5 w-5 ${dictationState === 'recording' ? 'animate-pulse' : ''}`}
+                    />
+                  )}
+                  <span>
+                    {dictationState === 'recording'
+                      ? 'Listening… Release'
+                      : dictationState === 'transcribing'
+                        ? 'Transcribing…'
+                        : 'Hold to Speak'}
+                  </span>
+                </button>
+
+                {/* Secondary Text Box & Send */}
+                <div className="flex flex-1 items-center gap-2">
+                  <Textarea
+                    ref={textareaRef}
+                    rows={1}
+                    value={inputValue}
+                    onChange={(e) => setInputValue(e.target.value)}
                     onKeyDown={(e) => {
-                      if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                      if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
-                        void startDictation();
+                        void sendMessage();
                       }
                     }}
-                    onKeyUp={(e) => {
-                      if (e.key === ' ' || e.key === 'Enter') {
-                        e.preventDefault();
-                        stopDictationAndTranscribe();
-                      }
-                    }}
-                    onContextMenu={(e) => e.preventDefault()}
-                    className={`select-none touch-none transition-transform ${
-                      dictationState === 'recording'
-                        ? 'scale-105 ring-2 ring-[#C25E3A]/35'
-                        : ''
-                    }`}
-                    title="Press and hold to dictate into chat box"
-                    aria-label="Hold to dictate message"
+                    placeholder={
+                      activeImageDataUrl
+                        ? 'Spoken words appear here — or type e.g. thick tropical look, hanging pots...'
+                        : 'Hold mic to speak in any language, or type your ideas here...'
+                    }
+                    className="min-h-[44px] max-h-32 flex-1 bg-white/90 text-xs sm:text-sm"
+                  />
+
+                  <Button
+                    type="submit"
+                    size="icon"
+                    variant="primary"
+                    disabled={
+                      isSending || (!inputValue.trim() && !pendingUploadDataUrl)
+                    }
+                    className="h-[44px] w-[44px] shrink-0 rounded-xl"
+                    aria-label="Send design prompt"
                   >
-                    {dictationState === 'transcribing' ? (
+                    {isSending ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
-                      <Mic className="h-4 w-4" />
+                      <ArrowUp className="h-4 w-4" />
                     )}
                   </Button>
                 </div>
-
-                <Textarea
-                  ref={textareaRef}
-                  rows={1}
-                  value={inputValue}
-                  onChange={(e) => setInputValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      void sendMessage();
-                    }
-                  }}
-                  placeholder={
-                    activeImageDataUrl
-                      ? 'Ask for 9 layout options, describe a style you like, or hold mic to dictate...'
-                      : 'Click Upload Photo at top-right to generate 9 layout options, or hold mic to dictate...'
-                  }
-                  className="min-h-[42px] max-h-36 flex-1"
-                />
-
-                <Button
-                  type="submit"
-                  size="icon"
-                  variant="primary"
-                  disabled={
-                    isSending || (!inputValue.trim() && !pendingUploadDataUrl)
-                  }
-                  className="h-[42px] w-[42px] shrink-0 rounded-xl"
-                  aria-label="Send design prompt"
-                >
-                  {isSending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <ArrowUp className="h-4 w-4" />
-                  )}
-                </Button>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B746C]">
@@ -1240,7 +1271,7 @@ export default function AiScapePage() {
                   {activeCity} · {activeLightCondition}
                 </span>
                 <span>
-                  Hold mic to dictate · Enter to send
+                  Press &amp; hold <strong className="text-[#C25E3A]">Hold to Speak</strong> in any local language, then tap send
                 </span>
               </div>
             </form>
@@ -1251,7 +1282,11 @@ export default function AiScapePage() {
         <div className="hidden lg:block min-h-0">
           <StudioWorkspacePanel
             activeImageDataUrl={activeImageDataUrl}
+            hasConversation={messages.length > 0}
+            samples={SAMPLE_SPACES}
+            selectedSampleId={selectedSampleId}
             activeCity={activeCity}
+            activeCoordinates={activeCoordinates}
             activeLightCondition={activeLightCondition}
             locatingGps={locatingGps}
             inspectedBeforeAfter={inspectedBeforeAfter}
@@ -1260,12 +1295,19 @@ export default function AiScapePage() {
             workOrders={workOrders}
             activeTab={inspectorTab}
             onTabChange={setInspectorTab}
-            onCityChange={setActiveCity}
+            onSelectSample={(sample) => void handleLoadSample(sample)}
+            onCityChange={(city, coords) => {
+              setActiveCity(city);
+              if (coords !== undefined) {
+                setActiveCoordinates(coords);
+              }
+            }}
             onLightChange={setActiveLightCondition}
             onDetectGps={handleDetectGps}
             onClearImage={() => {
               setActiveImageDataUrl(null);
               setPendingUploadDataUrl(null);
+              setSelectedSampleId(null);
             }}
             onSaveCurrentDesign={() => handleSaveDesignSnapshot()}
             onLoadSavedDesign={handleRestoreSavedDesign}
@@ -1291,7 +1333,11 @@ export default function AiScapePage() {
             </button>
             <StudioWorkspacePanel
               activeImageDataUrl={activeImageDataUrl}
+              hasConversation={messages.length > 0}
+              samples={SAMPLE_SPACES}
+              selectedSampleId={selectedSampleId}
               activeCity={activeCity}
+              activeCoordinates={activeCoordinates}
               activeLightCondition={activeLightCondition}
               locatingGps={locatingGps}
               inspectedBeforeAfter={inspectedBeforeAfter}
@@ -1300,12 +1346,19 @@ export default function AiScapePage() {
               workOrders={workOrders}
               activeTab={inspectorTab}
               onTabChange={setInspectorTab}
-              onCityChange={setActiveCity}
+              onSelectSample={(sample) => void handleLoadSample(sample)}
+              onCityChange={(city, coords) => {
+                setActiveCity(city);
+                if (coords !== undefined) {
+                  setActiveCoordinates(coords);
+                }
+              }}
               onLightChange={setActiveLightCondition}
               onDetectGps={handleDetectGps}
               onClearImage={() => {
                 setActiveImageDataUrl(null);
                 setPendingUploadDataUrl(null);
+                setSelectedSampleId(null);
               }}
               onSaveCurrentDesign={() => handleSaveDesignSnapshot()}
               onLoadSavedDesign={handleRestoreSavedDesign}
@@ -1330,7 +1383,7 @@ export default function AiScapePage() {
           option={finalizingTarget?.option ?? null}
           city={finalizingTarget?.city ?? viewingWorkOrder?.city ?? activeCity}
           existingOrder={viewingWorkOrder}
-          verifiedNurseries={latestNurseryMap?.nurseries ?? []}
+          verifiedNurseries={[]}
           onClose={() => {
             setFinalizingTarget(null);
             setViewingWorkOrder(null);

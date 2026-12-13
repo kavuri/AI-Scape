@@ -27,11 +27,11 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: 'AI Scape — Balcony & Interior Garden Designer',
   description:
-    'AI garden and balcony landscaping designer with photo space analysis, before/after balcony editing, localized plant cost breakdowns, live voice fine-tuning, and nearby nursery mapping.',
+    'AI garden and balcony landscaping designer with space photo visualization, 9 pictorial layout options, before/after editing, and localized plant and scaping cost breakdowns.',
   openGraph: {
     title: 'AI Scape — Balcony & Interior Garden Designer',
     description:
-      'Design your balcony or interior garden interactively with AI photo visualization, localized plant budgets, voice studio fine-tuning, and real local nursery maps.',
+      'Upload a photo of your balcony or indoor space to explore 9 pictorial landscaping layouts with localized plant, planter, and installation cost breakdowns.',
     type: 'website',
   },
 };

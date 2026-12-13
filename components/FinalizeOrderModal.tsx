@@ -128,7 +128,12 @@ export function FinalizeOrderModal({
   const [editableItems, setEditableItems] = useState<
     Array<CostLineItem & { excluded?: boolean }>
   >(() =>
-    option ? option.costItems.map((item) => ({ ...item, excluded: false })) : []
+    option
+      ? option.costItems.map((item) => ({
+          ...item,
+          excluded: Boolean(item.excluded),
+        }))
+      : []
   );
 
   // Partner selection

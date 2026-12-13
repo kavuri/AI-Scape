@@ -276,14 +276,49 @@ const threeOptionsPlanSchema: Schema = {
               type: Type.OBJECT,
               properties: {
                 name: { type: Type.STRING },
+                botanicalName: {
+                  type: Type.STRING,
+                  description: 'Concise scientific name',
+                },
                 placement: {
                   type: Type.STRING,
                   enum: ['hanging', 'railing', 'floor'],
                 },
                 quantity: { type: Type.INTEGER },
                 potPairing: { type: Type.STRING },
+                unitPrice: {
+                  type: Type.NUMBER,
+                  description: 'Local nursery price per plant in city currency',
+                },
+                watering: {
+                  type: Type.STRING,
+                  description: 'Concise watering schedule, e.g. 2-3x weekly when top inch dries',
+                },
+                fertilizer: {
+                  type: Type.STRING,
+                  description: 'Concise fertilizer feed, e.g. Balanced NPK monthly in warm months',
+                },
+                sunlightCare: {
+                  type: Type.STRING,
+                  description: 'Concise sun/humidity exposure, e.g. Bright indirect light, avoid harsh noon glare',
+                },
+                maintenanceNeeded: {
+                  type: Type.STRING,
+                  description: 'Concise ongoing maintenance, e.g. Prune yellow leaves monthly, wipe dust off foliage',
+                },
               },
-              required: ['name', 'placement', 'quantity', 'potPairing'],
+              required: [
+                'name',
+                'botanicalName',
+                'placement',
+                'quantity',
+                'potPairing',
+                'unitPrice',
+                'watering',
+                'fertilizer',
+                'sunlightCare',
+                'maintenanceNeeded',
+              ],
             },
           },
           decorItems: {
@@ -297,8 +332,16 @@ const threeOptionsPlanSchema: Schema = {
                   enum: ['planter', 'lighting', 'decor', 'soil_care'],
                 },
                 quantity: { type: Type.INTEGER },
+                unitPrice: {
+                  type: Type.NUMBER,
+                  description: 'Local unit price per material/pot/decor item in city currency',
+                },
+                details: {
+                  type: Type.STRING,
+                  description: 'Short dimensions, finish/material, and exact placement visible in the render',
+                },
               },
-              required: ['name', 'category', 'quantity'],
+              required: ['name', 'category', 'quantity', 'unitPrice', 'details'],
             },
           },
           costItems: {
@@ -446,11 +489,12 @@ export async function executeGenerateLandscapeOptions(params: {
     '',
     `Requirements for the ${requestedCount} layout option${requestedCount === 1 ? '' : 's'}:`,
     '1. DO NOT organize, name, or differentiate options as low-cost, medium-cost, or high-cost tiers (never use words like "Budget", "Low Cost", "Mid-Tier", "Economy", "Premium", or "Luxury" in titles or labels). Instead, vary the SPATIAL LAYOUT and aesthetic direction across all 9 concepts—such as vertical railing cascades with open floor, tiered corner sanctuaries, asymmetric perimeter frames, sculptural specimen groupings, herb & trellis walls, stepped timber/stone borders, Mediterranean terracotta rows, hanging macramé canopies, and warm lantern evening nooks.',
-    '2. Keep each option concise and crisp (3-4 plant entries, 2-3 decor entries, 5-6 costItems) so all 9 options fit cleanly and completely in the JSON response.',
-    '3. Recommend ONLY regionally suitable plants that thrive in the stated city climate and light condition.',
-    '4. Include specific pots, hanging baskets, railing planters, floor mats/deck tiles, trellises, warm lights, potting soil, and gardener installation/setup labor in costItems.',
-    '5. Localize currencyCode, currencySymbol, and realistic local nursery + gardener installation prices for the user city.',
-    '6. Write vivid, concrete 2-sentence visualEditPrompt instructions for each option so the photo editor generates 9 unmistakably distinct after-photos of the exact uploaded space.',
+    '2. Keep each option concise and crisp (3 plant entries, 2-3 decor/material entries, 5-6 costItems) so all 9 options fit cleanly and completely in the JSON response.',
+    '3. Recommend ONLY regionally suitable plants that thrive in the stated city climate and light condition. Include localized unitPrice, watering, fertilizer, sunlightCare, and maintenanceNeeded (all concise phrases) for EVERY plant.',
+    '4. For every decor/material item (pots, hanging baskets, railing planters, floor mats/deck tiles, trellises, warm lights), specify exact localized unitPrice and concise visual details (dimensions, finish, color, and where placed in the rendered layout).',
+    '5. Include plants, planters, lighting, potting soil, and gardener installation/setup labor in costItems.',
+    '6. Localize currencyCode, currencySymbol, and realistic local nursery + gardener installation prices for the user city.',
+    '7. Write vivid, concrete 2-sentence visualEditPrompt instructions for each option so the photo editor generates 9 unmistakably distinct after-photos of the exact uploaded space.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -529,6 +573,60 @@ export async function executeGenerateLandscapeOptions(params: {
 
     const optionNumber = startOptionNumber + idx;
 
+    const normalizedPlants: LandscapeOptionItem['plants'] = (
+      Array.isArray(opt.plants) ? opt.plants : []
+    ).map((p) => {
+      const qty = Math.max(1, Math.round(Number(p.quantity) || 1));
+      const matchedCost = costItems.find(
+        (c) =>
+          c.category === 'plant' &&
+          c.item.toLowerCase().includes(p.name.toLowerCase().split(' ')[0] || '')
+      );
+      const unitPrice = Math.max(
+        0,
+        Math.round(Number(p.unitPrice) || matchedCost?.unitPrice || 0)
+      );
+      return {
+        name: p.name,
+        botanicalName: p.botanicalName || '',
+        placement: p.placement || 'floor',
+        quantity: qty,
+        potPairing: p.potPairing || 'Matched planter',
+        unitPrice,
+        totalPrice: qty * unitPrice,
+        watering: p.watering || 'Water when top 1–2 inches of soil feel dry.',
+        fertilizer: p.fertilizer || 'Slow-release organic feed every 4–6 weeks.',
+        sunlightCare:
+          p.sunlightCare || `Acclimated to ${params.lightCondition}.`,
+        maintenanceNeeded:
+          p.maintenanceNeeded ||
+          'Trim spent leaves monthly and check pot drainage holes.',
+      };
+    });
+
+    const normalizedDecor: LandscapeOptionItem['decorItems'] = (
+      Array.isArray(opt.decorItems) ? opt.decorItems : []
+    ).map((d) => {
+      const qty = Math.max(1, Math.round(Number(d.quantity) || 1));
+      const matchedCost = costItems.find(
+        (c) =>
+          c.category === d.category &&
+          c.item.toLowerCase().includes(d.name.toLowerCase().split(' ')[0] || '')
+      );
+      const unitPrice = Math.max(
+        0,
+        Math.round(Number(d.unitPrice) || matchedCost?.unitPrice || 0)
+      );
+      return {
+        name: d.name,
+        category: d.category || 'decor',
+        quantity: qty,
+        unitPrice,
+        totalPrice: qty * unitPrice,
+        details: d.details || `${d.category.replace('_', ' ')} featured in layout`,
+      };
+    });
+
     return {
       id: `opt-${Date.now()}-${optionNumber}-${Math.random().toString(36).slice(2, 6)}`,
       optionNumber,
@@ -545,8 +643,8 @@ export async function executeGenerateLandscapeOptions(params: {
       maintenanceLevel: opt.maintenanceLevel || 'Low',
       currencyCode,
       currencySymbol,
-      plants: Array.isArray(opt.plants) ? opt.plants : [],
-      decorItems: Array.isArray(opt.decorItems) ? opt.decorItems : [],
+      plants: normalizedPlants,
+      decorItems: normalizedDecor,
       costItems,
       estimatedTotal,
       tokenDepositAmount,

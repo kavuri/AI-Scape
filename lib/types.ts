@@ -29,6 +29,7 @@ export interface CostLineItem {
   unitPrice: number;
   totalPrice: number;
   notes?: string;
+  excluded?: boolean;
 }
 
 export interface LandscapeOptionItem {
@@ -49,14 +50,24 @@ export interface LandscapeOptionItem {
   currencySymbol: string;
   plants: Array<{
     name: string;
+    botanicalName?: string;
     placement: PlacementZone;
     quantity: number;
     potPairing: string;
+    unitPrice?: number;
+    totalPrice?: number;
+    watering?: string;
+    fertilizer?: string;
+    sunlightCare?: string;
+    maintenanceNeeded?: string;
   }>;
   decorItems: Array<{
     name: string;
     category: 'planter' | 'lighting' | 'decor' | 'soil_care';
     quantity: number;
+    unitPrice?: number;
+    totalPrice?: number;
+    details?: string;
   }>;
   costItems: CostLineItem[];
   estimatedTotal: number;

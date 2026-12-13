@@ -35,7 +35,7 @@ export async function POST(req: Request) {
             },
           },
           {
-            text: 'Transcribe the spoken audio accurately into clean plain text suitable for a landscaping design chat input. Return only the transcribed words with natural punctuation and no surrounding quotes or extra commentary. If no speech is audible, return an empty string.',
+            text: 'The user may speak in English or any local or regional language (such as Hindi, Kannada, Tamil, Telugu, Malayalam, Marathi, Bengali, Gujarati, Spanish, French, Arabic, etc.). Transcribe the spoken audio accurately in its natural spoken language (or clear readable text in that language) suitable for a landscaping design chat input. Return only the transcribed words with natural punctuation and no surrounding quotes or extra commentary. If no speech is audible, return an empty string.',
           },
         ],
       },

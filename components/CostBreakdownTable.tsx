@@ -5,7 +5,6 @@ import {
   BookmarkCheck,
   Droplets,
   Sun,
-  MapPin,
   Sprout,
 } from 'lucide-react';
 import {
@@ -22,7 +21,6 @@ interface CostBreakdownTableProps {
   artifact: DesignPlanArtifact;
   isSaved?: boolean;
   onSave?: (artifact: DesignPlanArtifact) => void;
-  onFindNurseries?: (city: string) => void;
 }
 
 function formatMoney(amount: number, symbol: string, currencyCode: string) {
@@ -92,7 +90,6 @@ export function CostBreakdownTable({
   artifact,
   isSaved = false,
   onSave,
-  onFindNurseries,
 }: CostBreakdownTableProps) {
   const defaultTab =
     artifact.plants.hanging.length > 0
@@ -276,17 +273,6 @@ export function CostBreakdownTable({
           Constraints: {artifact.constraintsSummary}
         </span>
         <div className="flex items-center gap-2">
-          {onFindNurseries && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => onFindNurseries(artifact.city)}
-            >
-              <MapPin className="h-3.5 w-3.5" />
-              Find Nurseries in {artifact.city.split(',')[0]}
-            </Button>
-          )}
           {onSave && (
             <Button
               type="button"
