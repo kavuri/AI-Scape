@@ -278,7 +278,10 @@ export function CostBreakdownTable({
               type="button"
               size="sm"
               variant={isSaved ? 'subtle' : 'primary'}
-              onClick={() => onSave(artifact)}
+              disabled={isSaved}
+              onClick={() => {
+                if (!isSaved) onSave(artifact);
+              }}
             >
               {isSaved ? (
                 <>

@@ -11,6 +11,7 @@ import {
 import {
   AlertCircle,
   Bookmark,
+  BookmarkCheck,
   Calendar,
   Check,
   CheckCircle2,
@@ -95,6 +96,7 @@ interface StudioWorkspacePanelProps {
   onLightChange: (light: string) => void;
   onDetectGps: () => void;
   onClearImage: () => void;
+  isCurrentDesignSaved?: boolean;
   onSaveCurrentDesign: () => void;
   onLoadSavedDesign: (snapshot: SavedDesignSnapshot) => void;
   onDeleteSavedDesign: (id: string) => void;
@@ -738,6 +740,7 @@ export function StudioWorkspacePanel({
   onLightChange,
   onDetectGps,
   onClearImage,
+  isCurrentDesignSaved = false,
   onSaveCurrentDesign,
   onLoadSavedDesign,
   onDeleteSavedDesign,
@@ -797,11 +800,26 @@ export function StudioWorkspacePanel({
           <Button
             type="button"
             size="sm"
-            variant="outline"
-            onClick={onSaveCurrentDesign}
+            variant={isCurrentDesignSaved ? 'subtle' : 'outline'}
+            onClick={() => {
+              if (isCurrentDesignSaved) {
+                onTabChange('saved');
+              } else {
+                onSaveCurrentDesign();
+              }
+            }}
           >
-            <Bookmark className="h-3.5 w-3.5" />
-            Save
+            {isCurrentDesignSaved ? (
+              <>
+                <BookmarkCheck className="h-3.5 w-3.5 text-[#1B3B2B]" />
+                Saved
+              </>
+            ) : (
+              <>
+                <Bookmark className="h-3.5 w-3.5" />
+                Save
+              </>
+            )}
           </Button>
         )}
       </div>

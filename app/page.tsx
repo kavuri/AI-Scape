@@ -125,6 +125,79 @@ async function urlToDataUrl(url: string): Promise<string> {
   });
 }
 
+function hashStringFnv1a(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function buildSavedDesignFingerprint(params: {
+  title: string;
+  city?: string;
+  designPlanId?: string;
+  afterImageUrl?: string;
+  beforeImageUrl?: string;
+  editInstructions?: string;
+}): string {
+  const normTitle = params.title.trim().toLowerCase();
+  const normCity = (params.city || '').trim().toLowerCase();
+  const planKey = (params.designPlanId || '').trim().toLowerCase();
+  const mediaTail = (
+    params.afterImageUrl ||
+    params.beforeImageUrl ||
+    params.editInstructions ||
+    ''
+  )
+    .trim()
+    .slice(-120);
+  return `${normTitle}|${normCity}|${planKey}|${mediaTail}`;
+}
+
+function computeDeterministicSavedId(fingerprint: string): string {
+  return `snap-${hashStringFnv1a(fingerprint)}-${hashStringFnv1a(
+    fingerprint.split('').reverse().join('')
+  )}`;
+}
+
+function getSnapshotFingerprint(snapshot: SavedDesignSnapshot): string {
+  return buildSavedDesignFingerprint({
+    title: snapshot.title,
+    city: snapshot.city,
+    designPlanId: snapshot.designPlan?.id,
+    afterImageUrl:
+      snapshot.beforeAfter?.afterImageUrl ||
+      snapshot.selectedOption?.afterImageUrl,
+    beforeImageUrl:
+      snapshot.beforeAfter?.beforeImageUrl ||
+      snapshot.selectedOption?.beforeImageUrl,
+    editInstructions:
+      snapshot.beforeAfter?.editInstructions ||
+      snapshot.selectedOption?.visualEditPrompt,
+  });
+}
+
+function deduplicateSavedSnapshots(
+  items: SavedDesignSnapshot[]
+): SavedDesignSnapshot[] {
+  const seenIds = new Set<string>();
+  const seenFingerprints = new Set<string>();
+  const unique: SavedDesignSnapshot[] = [];
+
+  for (const item of items) {
+    const fp = getSnapshotFingerprint(item);
+    if (seenIds.has(item.id) || seenFingerprints.has(fp)) {
+      continue;
+    }
+    seenIds.add(item.id);
+    seenFingerprints.add(fp);
+    unique.push(item);
+  }
+  return unique;
+}
+
 export default function AiScapePage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
@@ -212,8 +285,8 @@ export default function AiScapePage() {
       if (rawDesigns) {
         const parsed = JSON.parse(rawDesigns) as SavedDesignSnapshot[];
         if (Array.isArray(parsed)) {
-          localDesigns = parsed;
-          setSavedDesigns(parsed);
+          localDesigns = deduplicateSavedSnapshots(parsed);
+          setSavedDesigns(localDesigns);
         }
       }
       const rawOrders = localStorage.getItem(WORK_ORDERS_KEY);
@@ -334,9 +407,10 @@ export default function AiScapePage() {
   }, [visitorId, activeCity, activeCoordinates, activeLightCondition]);
 
   const persistSavedDesigns = useCallback((next: SavedDesignSnapshot[]) => {
-    setSavedDesigns(next);
+    const deduped = deduplicateSavedSnapshots(next).slice(0, 12);
+    setSavedDesigns(deduped);
     try {
-      localStorage.setItem(SAVED_DESIGNS_KEY, JSON.stringify(next));
+      localStorage.setItem(SAVED_DESIGNS_KEY, JSON.stringify(deduped));
     } catch {
       // ignore quota errors
     }
@@ -949,18 +1023,141 @@ export default function AiScapePage() {
     [workOrders, persistWorkOrders]
   );
 
+  const findExistingSavedDesign = useCallback(
+    (params: {
+      title: string;
+      city?: string;
+      designPlan?: DesignPlanArtifact;
+      beforeAfter?: BeforeAfterArtifact;
+      selectedOption?: LandscapeOptionItem;
+    }): {
+      existing: SavedDesignSnapshot | undefined;
+      deterministicId: string;
+    } => {
+      const fp = buildSavedDesignFingerprint({
+        title: params.title,
+        city: params.city,
+        designPlanId: params.designPlan?.id,
+        afterImageUrl:
+          params.beforeAfter?.afterImageUrl ||
+          params.selectedOption?.afterImageUrl,
+        beforeImageUrl:
+          params.beforeAfter?.beforeImageUrl ||
+          params.selectedOption?.beforeImageUrl,
+        editInstructions:
+          params.beforeAfter?.editInstructions ||
+          params.selectedOption?.visualEditPrompt,
+      });
+      const deterministicId = computeDeterministicSavedId(fp);
+      const normTitle = params.title.trim().toLowerCase();
+      const normCity = (params.city || '').trim().toLowerCase();
+
+      const existing = savedDesigns.find((item) => {
+        if (item.id === deterministicId) return true;
+        if (getSnapshotFingerprint(item) === fp) return true;
+        if (
+          params.designPlan?.id &&
+          item.designPlan?.id === params.designPlan.id
+        ) {
+          return true;
+        }
+        // Match across compressed vs raw data URLs for the same layout title & city
+        if (
+          item.title.trim().toLowerCase() === normTitle &&
+          (item.city || '').trim().toLowerCase() === normCity &&
+          Boolean(
+            params.beforeAfter?.afterImageUrl ||
+              params.selectedOption?.afterImageUrl
+          ) === Boolean(item.beforeAfter?.afterImageUrl)
+        ) {
+          return true;
+        }
+        return false;
+      });
+
+      return { existing, deterministicId };
+    },
+    [savedDesigns]
+  );
+
+  const currentDesignTitle =
+    latestDesignPlan?.title ||
+    activeSelectedOption?.title ||
+    inspectedBeforeAfter?.title ||
+    `${activeCity} Balcony Concept`;
+  const currentDesignCity = latestDesignPlan?.city || activeCity;
+
+  const isCurrentDesignSaved = Boolean(
+    (inspectedBeforeAfter || latestDesignPlan) &&
+      findExistingSavedDesign({
+        title: currentDesignTitle,
+        city: currentDesignCity,
+        designPlan: latestDesignPlan || undefined,
+        beforeAfter: inspectedBeforeAfter || undefined,
+        selectedOption: activeSelectedOption || undefined,
+      }).existing
+  );
+
   const handleSaveDesignSnapshot = useCallback(
     (planOverride?: DesignPlanArtifact) => {
       const targetPlan = planOverride || latestDesignPlan || undefined;
+      const title =
+        targetPlan?.title ||
+        activeSelectedOption?.title ||
+        inspectedBeforeAfter?.title ||
+        `${activeCity} Balcony Concept`;
+      const city = targetPlan?.city || activeCity;
+
+      const { existing, deterministicId } = findExistingSavedDesign({
+        title,
+        city,
+        designPlan: targetPlan,
+        beforeAfter: inspectedBeforeAfter || undefined,
+        selectedOption: activeSelectedOption || undefined,
+      });
+
+      if (existing) {
+        // Already saved: update in place only if the estimate/plan changed, never duplicate
+        const prevTotal =
+          existing.designPlan?.estimatedTotal ??
+          existing.selectedOption?.estimatedTotal ??
+          0;
+        const nextTotal =
+          targetPlan?.estimatedTotal ??
+          activeSelectedOption?.estimatedTotal ??
+          0;
+
+        if (prevTotal !== nextTotal || (!existing.designPlan && targetPlan)) {
+          const updatedSnapshot: SavedDesignSnapshot = {
+            ...existing,
+            title,
+            city,
+            designPlan: targetPlan ?? existing.designPlan,
+            selectedOption: activeSelectedOption ?? existing.selectedOption,
+          };
+          persistSavedDesigns([
+            updatedSnapshot,
+            ...savedDesigns.filter((item) => item.id !== existing.id),
+          ]);
+          if (visitorIdRef.current) {
+            void saveSavedDesignToDb(visitorIdRef.current, updatedSnapshot).catch(
+              () => {}
+            );
+          }
+        }
+
+        if (targetPlan) {
+          setSavedPlanIds((prev) => ({ ...prev, [targetPlan.id]: true }));
+        }
+        setInspectorTab('saved');
+        return;
+      }
+
       const snapshot: SavedDesignSnapshot = {
-        id: `snap-${Date.now()}`,
+        id: deterministicId,
         savedAt: new Date().toISOString(),
-        title:
-          targetPlan?.title ||
-          activeSelectedOption?.title ||
-          inspectedBeforeAfter?.title ||
-          `${activeCity} Balcony Concept`,
-        city: targetPlan?.city || activeCity,
+        title,
+        city,
         beforeAfter: inspectedBeforeAfter || undefined,
         designPlan: targetPlan,
         selectedOption: activeSelectedOption || undefined,
@@ -982,6 +1179,7 @@ export default function AiScapePage() {
       inspectedBeforeAfter,
       activeCity,
       savedDesigns,
+      findExistingSavedDesign,
       persistSavedDesigns,
     ]
   );
@@ -1601,7 +1799,12 @@ export default function AiScapePage() {
                                   <CostBreakdownTable
                                     key={artifact.id}
                                     artifact={artifact}
-                                    isSaved={Boolean(savedPlanIds[artifact.id])}
+                                    isSaved={
+                                      Boolean(savedPlanIds[artifact.id]) ||
+                                      savedDesigns.some(
+                                        (s) => s.designPlan?.id === artifact.id
+                                      )
+                                    }
                                     onSave={(plan) =>
                                       handleSaveDesignSnapshot(plan)
                                     }
@@ -1865,6 +2068,7 @@ export default function AiScapePage() {
               setSelectedSampleId(null);
               activeUploadedPhotoIdRef.current = null;
             }}
+            isCurrentDesignSaved={isCurrentDesignSaved}
             onSaveCurrentDesign={() => handleSaveDesignSnapshot()}
             onLoadSavedDesign={handleRestoreSavedDesign}
             onDeleteSavedDesign={handleDeleteSavedDesign}
@@ -1927,6 +2131,7 @@ export default function AiScapePage() {
                 setSelectedSampleId(null);
                 activeUploadedPhotoIdRef.current = null;
               }}
+              isCurrentDesignSaved={isCurrentDesignSaved}
               onSaveCurrentDesign={() => handleSaveDesignSnapshot()}
               onLoadSavedDesign={handleRestoreSavedDesign}
               onDeleteSavedDesign={handleDeleteSavedDesign}

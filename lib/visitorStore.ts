@@ -788,7 +788,7 @@ export async function loadVisitorWorkspaceData(
     })
     .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 
-  const savedDesigns: SavedDesignSnapshot[] = savedSnap.docs
+  const rawSavedEntries = savedSnap.docs
     .map((docSnap) => {
       const d = docSnap.data();
       const beforePreview =
@@ -829,13 +829,45 @@ export async function loadVisitorWorkspaceData(
           ? { designPlan: d.designPlan as DesignPlanArtifact }
           : {}),
       };
+      const dedupeKey = [
+        snapshot.title.trim().toLowerCase(),
+        (snapshot.city || '').trim().toLowerCase(),
+        snapshot.designPlan?.id || '',
+        (afterPreview || beforePreview).slice(-120),
+      ].join('|');
+
       return {
+        docId: docSnap.id,
+        dedupeKey,
         sortMs: timestampToMs(d.createdAt) || Date.parse(snapshot.savedAt) || 0,
         snapshot,
       };
     })
-    .sort((a, b) => b.sortMs - a.sortMs)
-    .map((entry) => entry.snapshot);
+    .sort((a, b) => b.sortMs - a.sortMs);
+
+  const seenSavedKeys = new Set<string>();
+  const savedDesigns: SavedDesignSnapshot[] = [];
+  const duplicateSavedDocIds: string[] = [];
+
+  for (const entry of rawSavedEntries) {
+    if (seenSavedKeys.has(entry.dedupeKey)) {
+      duplicateSavedDocIds.push(entry.docId);
+      continue;
+    }
+    seenSavedKeys.add(entry.dedupeKey);
+    savedDesigns.push(entry.snapshot);
+  }
+
+  // Clean up any pre-existing duplicate saved design documents in the background
+  if (duplicateSavedDocIds.length > 0) {
+    void Promise.all(
+      duplicateSavedDocIds.map((dupId) =>
+        deleteDoc(doc(db, 'visitors', visitorId, 'savedDesigns', dupId)).catch(
+          () => {}
+        )
+      )
+    );
+  }
 
   const workOrders: DispatchedWorkOrder[] = ordersSnap.docs
     .map((docSnap) => {
@@ -1590,8 +1622,10 @@ export async function updateDesignGenerationOptionsInDb(
   }
 }
 
+const inFlightSavedDesignIds = new Set<string>();
+
 /**
- * Saves a bookmarked design snapshot to Firestore.
+ * Saves or updates a bookmarked design snapshot in Firestore without creating duplicates.
  */
 export async function saveSavedDesignToDb(
   visitorId: string,
@@ -1599,66 +1633,102 @@ export async function saveSavedDesignToDb(
 ): Promise<void> {
   if (!VISITOR_ID_REGEX.test(visitorId)) return;
   const docId = sanitizeDocId(snapshot.id, 'snap');
+  const lockKey = `${visitorId}/${docId}`;
+  if (inFlightSavedDesignIds.has(lockKey)) return;
+  inFlightSavedDesignIds.add(lockKey);
+
   const docPath = `visitors/${visitorId}/savedDesigns/${docId}`;
+  const docRef = doc(db, 'visitors', visitorId, 'savedDesigns', docId);
 
-  const [beforeImagePreview, afterImagePreview] = await Promise.all([
-    compressImageForFirestore(
-      snapshot.beforeAfter?.beforeImageUrl ||
-        snapshot.selectedOption?.beforeImageUrl,
-      180_000
-    ),
-    compressImageForFirestore(
-      snapshot.beforeAfter?.afterImageUrl ||
-        snapshot.selectedOption?.afterImageUrl,
-      190_000
-    ),
-  ]);
+  try {
+    const selectedPricing = snapshot.selectedOption
+      ? computeAdjustedOptionPricing(snapshot.selectedOption)
+      : null;
 
-  const selectedPricing = snapshot.selectedOption
-    ? computeAdjustedOptionPricing(snapshot.selectedOption)
-    : null;
-
-  const payload = {
-    id: docId,
-    visitorId,
-    userId: null,
-    title: clampStr(snapshot.title, 200, 'Saved Design'),
-    city: clampStr(snapshot.city, 160),
-    savedAtIso: clampStr(snapshot.savedAt, 40, new Date().toISOString()),
-    beforeImagePreview,
-    afterImagePreview,
-    beforeAfterSummary: clampStr(
-      snapshot.beforeAfter?.summary || snapshot.selectedOption?.summary,
-      1000
-    ),
-    editInstructions: clampStr(
-      snapshot.beforeAfter?.editInstructions ||
-        snapshot.selectedOption?.visualEditPrompt,
-      1500
-    ),
-    currencySymbol: clampStr(
-      snapshot.designPlan?.currencySymbol ||
-        snapshot.selectedOption?.currencySymbol,
-      8,
-      '₹'
-    ),
-    estimatedTotal: Math.max(
+    const title = clampStr(snapshot.title, 200, 'Saved Design');
+    const city = clampStr(snapshot.city, 160);
+    const estimatedTotal = Math.max(
       0,
       Number(
         snapshot.designPlan?.estimatedTotal ??
           selectedPricing?.estimatedTotal ??
           0
       ) || 0
-    ),
-    designPlan: sanitizeDesignPlan(snapshot.designPlan),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
+    );
+    const sanitizedPlan = sanitizeDesignPlan(snapshot.designPlan);
 
-  try {
-    await setDoc(doc(db, 'visitors', visitorId, 'savedDesigns', docId), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, docPath);
+    let existingSnap;
+    try {
+      existingSnap = await getDoc(docRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, docPath);
+    }
+
+    if (existingSnap.exists()) {
+      try {
+        await updateDoc(docRef, {
+          title,
+          city,
+          designPlan: sanitizedPlan,
+          estimatedTotal,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, docPath);
+      }
+      return;
+    }
+
+    const [beforeImagePreview, afterImagePreview] = await Promise.all([
+      compressImageForFirestore(
+        snapshot.beforeAfter?.beforeImageUrl ||
+          snapshot.selectedOption?.beforeImageUrl,
+        180_000
+      ),
+      compressImageForFirestore(
+        snapshot.beforeAfter?.afterImageUrl ||
+          snapshot.selectedOption?.afterImageUrl,
+        190_000
+      ),
+    ]);
+
+    const payload = {
+      id: docId,
+      visitorId,
+      userId: null,
+      title,
+      city,
+      savedAtIso: clampStr(snapshot.savedAt, 40, new Date().toISOString()),
+      beforeImagePreview,
+      afterImagePreview,
+      beforeAfterSummary: clampStr(
+        snapshot.beforeAfter?.summary || snapshot.selectedOption?.summary,
+        1000
+      ),
+      editInstructions: clampStr(
+        snapshot.beforeAfter?.editInstructions ||
+          snapshot.selectedOption?.visualEditPrompt,
+        1500
+      ),
+      currencySymbol: clampStr(
+        snapshot.designPlan?.currencySymbol ||
+          snapshot.selectedOption?.currencySymbol,
+        8,
+        '₹'
+      ),
+      estimatedTotal,
+      designPlan: sanitizedPlan,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(docRef, payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, docPath);
+    }
+  } finally {
+    inFlightSavedDesignIds.delete(lockKey);
   }
 }
 
