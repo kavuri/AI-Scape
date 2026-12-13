@@ -27,6 +27,22 @@ import {
   type SampleSpaceOption,
   type StudioPanelTab,
 } from '@/components/StudioWorkspacePanel';
+import {
+  deleteSavedDesignFromDb,
+  deleteSelectedDesignFromDb,
+  deleteUploadedPhotoFromDb,
+  initVisitorSession,
+  loadVisitorWorkspaceData,
+  saveDesignGenerationToDb,
+  saveGeneratedViewsToDb,
+  saveSavedDesignToDb,
+  saveUploadedPhotoToDb,
+  saveWorkOrderToDb,
+  syncVisitorSiteContext,
+  updateDesignGenerationOptionsInDb,
+  updateGeneratedViewInDb,
+  upsertSelectedDesignToDb,
+} from '@/lib/visitorStore';
 import type {
   BeforeAfterArtifact,
   ChatArtifact,
@@ -34,6 +50,11 @@ import type {
   DesignPlanArtifact,
   DispatchedWorkOrder,
   LandscapeOptionItem,
+  LandscapeOptionsArtifact,
+  PersistedGeneratedView,
+  PersistedGenerationRecord,
+  PersistedSelectedDesign,
+  PersistedUploadedPhoto,
   SavedDesignSnapshot,
   ToolExecutionTrace,
 } from '@/lib/types';
@@ -135,6 +156,21 @@ export default function AiScapePage() {
   const [savedDesigns, setSavedDesigns] = useState<SavedDesignSnapshot[]>([]);
   const [savedPlanIds, setSavedPlanIds] = useState<Record<string, boolean>>({});
   const [workOrders, setWorkOrders] = useState<DispatchedWorkOrder[]>([]);
+  const [generationHistory, setGenerationHistory] = useState<
+    PersistedGenerationRecord[]
+  >([]);
+  const [uploadedPhotos, setUploadedPhotos] = useState<
+    PersistedUploadedPhoto[]
+  >([]);
+  const [generatedViews, setGeneratedViews] = useState<
+    PersistedGeneratedView[]
+  >([]);
+  const [selectedDesigns, setSelectedDesigns] = useState<
+    PersistedSelectedDesign[]
+  >([]);
+  const [activeSelectedOption, setActiveSelectedOption] =
+    useState<LandscapeOptionItem | null>(null);
+  const [visitorId, setVisitorId] = useState<string | null>(null);
 
   // Finalize & Token Deposit Checkout Modal state
   const [finalizingTarget, setFinalizingTarget] = useState<{
@@ -158,13 +194,25 @@ export default function AiScapePage() {
   const micStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordStartAtRef = useRef<number>(0);
+  const visitorIdRef = useRef<string | null>(null);
+  const lastSyncedSiteRef = useRef<string>('');
+  const activeUploadedPhotoIdRef = useRef<string | null>(null);
+  const artifactToGenerationIdRef = useRef<Record<string, string>>({});
+  const optionIdToViewIdRef = useRef<Record<string, string>>({});
+  const optionUpdateTimerRef = useRef<number | null>(null);
+  const selectedDesignTimerRef = useRef<number | null>(null);
 
+  // Bootstrap visitor identity (cookie + IP/location/device metadata) & hydrate from Firestore
   useEffect(() => {
+    let localDesigns: SavedDesignSnapshot[] = [];
+    let localOrders: DispatchedWorkOrder[] = [];
+
     try {
       const rawDesigns = localStorage.getItem(SAVED_DESIGNS_KEY);
       if (rawDesigns) {
         const parsed = JSON.parse(rawDesigns) as SavedDesignSnapshot[];
         if (Array.isArray(parsed)) {
+          localDesigns = parsed;
           setSavedDesigns(parsed);
         }
       }
@@ -172,13 +220,118 @@ export default function AiScapePage() {
       if (rawOrders) {
         const parsedOrders = JSON.parse(rawOrders) as DispatchedWorkOrder[];
         if (Array.isArray(parsedOrders)) {
+          localOrders = parsedOrders;
           setWorkOrders(parsedOrders);
         }
       }
     } catch {
       // ignore localStorage read errors
     }
+
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const session = await initVisitorSession({
+          city: 'Bengaluru, India',
+          coordinates: null,
+          lightCondition: 'medium indirect light',
+        });
+        if (cancelled) return;
+
+        visitorIdRef.current = session.visitorId;
+        setVisitorId(session.visitorId);
+
+        const coordsKey = session.coordinates
+          ? `${session.coordinates.lat},${session.coordinates.lng}`
+          : '';
+        lastSyncedSiteRef.current = `${session.city}|${coordsKey}|${session.lightCondition}`;
+
+        if (session.isReturningVisitor) {
+          setActiveCity(session.city);
+          setActiveCoordinates(session.coordinates);
+          setActiveLightCondition(session.lightCondition);
+        }
+
+        const remote = await loadVisitorWorkspaceData(session.visitorId);
+        if (cancelled) return;
+
+        if (remote.savedDesigns.length > 0) {
+          setSavedDesigns(remote.savedDesigns);
+          try {
+            localStorage.setItem(
+              SAVED_DESIGNS_KEY,
+              JSON.stringify(remote.savedDesigns)
+            );
+          } catch {
+            // ignore storage quota
+          }
+        } else if (localDesigns.length > 0) {
+          // One-time migration of pre-existing localStorage saved designs into Firestore
+          for (const snap of localDesigns.slice(0, 10)) {
+            void saveSavedDesignToDb(session.visitorId, snap).catch(() => {});
+          }
+        }
+
+        if (remote.workOrders.length > 0) {
+          setWorkOrders(remote.workOrders);
+          try {
+            localStorage.setItem(
+              WORK_ORDERS_KEY,
+              JSON.stringify(remote.workOrders)
+            );
+          } catch {
+            // ignore storage quota
+          }
+        } else if (localOrders.length > 0) {
+          // One-time migration of pre-existing localStorage work orders into Firestore
+          for (const ord of localOrders.slice(0, 10)) {
+            void saveWorkOrderToDb(session.visitorId, ord).catch(() => {});
+          }
+        }
+
+        if (remote.generations.length > 0) {
+          setGenerationHistory(remote.generations);
+        }
+        if (remote.uploadedPhotos.length > 0) {
+          setUploadedPhotos(remote.uploadedPhotos);
+        }
+        if (remote.generatedViews.length > 0) {
+          setGeneratedViews(remote.generatedViews);
+        }
+        if (remote.selectedDesigns.length > 0) {
+          setSelectedDesigns(remote.selectedDesigns);
+        }
+      } catch (err) {
+        console.error('Visitor Firestore initialization failed:', err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  // Debounced sync of active location / light preferences to Firestore (>= 1.2s, skip no-ops)
+  useEffect(() => {
+    if (!visitorId) return;
+    const coordsKey = activeCoordinates
+      ? `${activeCoordinates.lat},${activeCoordinates.lng}`
+      : '';
+    const nextKey = `${activeCity}|${coordsKey}|${activeLightCondition}`;
+    if (nextKey === lastSyncedSiteRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      lastSyncedSiteRef.current = nextKey;
+      void syncVisitorSiteContext(visitorId, {
+        city: activeCity,
+        coordinates: activeCoordinates,
+        lightCondition: activeLightCondition,
+      }).catch(() => {});
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [visitorId, activeCity, activeCoordinates, activeLightCondition]);
 
   const persistSavedDesigns = useCallback((next: SavedDesignSnapshot[]) => {
     setSavedDesigns(next);
@@ -393,29 +546,73 @@ export default function AiScapePage() {
     };
   }, []);
 
-  const handleFileSelection = useCallback(async (file: File) => {
-    if (!file.type.startsWith('image/')) return;
-    const dataUrl = await fileToDataUrl(file);
-    setSelectedSampleId(null);
-    setActiveImageDataUrl(dataUrl);
-    setPendingUploadDataUrl(dataUrl);
-  }, []);
-
-  const handleLoadSample = useCallback(async (sample: SampleSpaceOption) => {
-    try {
-      const dataUrl = await urlToDataUrl(sample.imagePath);
-      setSelectedSampleId(sample.id);
+  const handleFileSelection = useCallback(
+    async (file: File) => {
+      if (!file.type.startsWith('image/')) return;
+      const dataUrl = await fileToDataUrl(file);
+      setSelectedSampleId(null);
       setActiveImageDataUrl(dataUrl);
       setPendingUploadDataUrl(dataUrl);
-      setInputValue(sample.defaultPrompt);
-      setMobileInspectorOpen(false);
-      requestAnimationFrame(() => {
-        textareaRef.current?.focus();
-      });
-    } catch {
-      // ignore sample fetch issue
-    }
-  }, []);
+
+      const currentVisitorId = visitorIdRef.current;
+      if (currentVisitorId) {
+        void saveUploadedPhotoToDb(currentVisitorId, {
+          source: 'upload',
+          fileName: file.name || 'uploaded-space.jpg',
+          mimeType: file.type || 'image/jpeg',
+          city: activeCity,
+          lightCondition: activeLightCondition,
+          imageDataUrl: dataUrl,
+        })
+          .then((savedPhoto) => {
+            if (savedPhoto) {
+              activeUploadedPhotoIdRef.current = savedPhoto.id;
+              setUploadedPhotos((prev) => [savedPhoto, ...prev].slice(0, 16));
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [activeCity, activeLightCondition]
+  );
+
+  const handleLoadSample = useCallback(
+    async (sample: SampleSpaceOption) => {
+      try {
+        const dataUrl = await urlToDataUrl(sample.imagePath);
+        setSelectedSampleId(sample.id);
+        setActiveImageDataUrl(dataUrl);
+        setPendingUploadDataUrl(dataUrl);
+        setInputValue(sample.defaultPrompt);
+        setMobileInspectorOpen(false);
+        requestAnimationFrame(() => {
+          textareaRef.current?.focus();
+        });
+
+        const currentVisitorId = visitorIdRef.current;
+        if (currentVisitorId) {
+          void saveUploadedPhotoToDb(currentVisitorId, {
+            source: 'sample',
+            fileName: `${sample.label}.jpg`,
+            mimeType: 'image/jpeg',
+            city: activeCity,
+            lightCondition: activeLightCondition,
+            imageDataUrl: dataUrl,
+          })
+            .then((savedPhoto) => {
+              if (savedPhoto) {
+                activeUploadedPhotoIdRef.current = savedPhoto.id;
+                setUploadedPhotos((prev) => [savedPhoto, ...prev].slice(0, 16));
+              }
+            })
+            .catch(() => {});
+        }
+      } catch {
+        // ignore sample fetch issue
+      }
+    },
+    [activeCity, activeLightCondition]
+  );
 
   const handleDetectGps = useCallback(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
@@ -559,6 +756,58 @@ export default function AiScapePage() {
         };
 
         setMessages((prev) => [...prev, assistantMessage]);
+
+        // Persist user prompt, generation summary, AND every individual generated view to Firestore
+        const currentVisitorId = visitorIdRef.current;
+        if (currentVisitorId) {
+          const genId = `gen-${Date.now()}`;
+          const optionsArt = artifacts.find(
+            (a): a is LandscapeOptionsArtifact => a.type === 'landscape_options'
+          );
+          const beforeAfterArt = artifacts.find(
+            (a): a is BeforeAfterArtifact => a.type === 'before_after'
+          );
+
+          if (optionsArt) {
+            artifactToGenerationIdRef.current[optionsArt.id] = genId;
+          }
+
+          void saveDesignGenerationToDb(currentVisitorId, {
+            generationId: genId,
+            uploadedPhotoId: activeUploadedPhotoIdRef.current,
+            prompt: userMessage.content,
+            assistantReply: assistantMessage.content,
+            city: optionsArt?.city || activeCity,
+            lightCondition: activeLightCondition,
+            artifacts,
+            uploadedImageUrl: imageForTurn,
+          })
+            .then((savedRecord) => {
+              if (savedRecord) {
+                setGenerationHistory((prev) =>
+                  [savedRecord, ...prev].slice(0, 20)
+                );
+              }
+            })
+            .catch(() => {});
+
+          if (optionsArt || beforeAfterArt) {
+            void saveGeneratedViewsToDb(currentVisitorId, {
+              generationId: genId,
+              city: optionsArt?.city || activeCity,
+              lightCondition: activeLightCondition,
+              options: optionsArt?.options,
+              beforeAfter: beforeAfterArt || null,
+            })
+              .then(({ views, optionIdToViewId }) => {
+                Object.assign(optionIdToViewIdRef.current, optionIdToViewId);
+                if (views.length > 0) {
+                  setGeneratedViews((prev) => [...views, ...prev].slice(0, 45));
+                }
+              })
+              .catch(() => {});
+          }
+        }
       } catch {
         setMessages((prev) => [
           ...prev,
@@ -588,6 +837,7 @@ export default function AiScapePage() {
 
   const handleUpdateGalleryOptions = useCallback(
     (artifactId: string, updatedOptions: LandscapeOptionItem[]) => {
+      const bounded = updatedOptions.slice(0, 9);
       setMessages((prev) =>
         prev.map((m) => {
           if (!m.artifacts?.length) return m;
@@ -595,19 +845,96 @@ export default function AiScapePage() {
             ...m,
             artifacts: m.artifacts.map((art) =>
               art.id === artifactId && art.type === 'landscape_options'
-                ? { ...art, options: updatedOptions.slice(0, 9) }
+                ? { ...art, options: bounded }
                 : art
             ),
           };
         })
       );
+
+      setActiveSelectedOption((prev) => {
+        if (!prev) return prev;
+        const match = bounded.find((o) => o.id === prev.id);
+        return match || prev;
+      });
+
+      // Debounced persistence of customized/retried options & itemized cost updates to Firestore
+      const currentVisitorId = visitorIdRef.current;
+      const genId = artifactToGenerationIdRef.current[artifactId];
+      if (currentVisitorId) {
+        if (optionUpdateTimerRef.current) {
+          window.clearTimeout(optionUpdateTimerRef.current);
+        }
+        optionUpdateTimerRef.current = window.setTimeout(() => {
+          if (genId) {
+            void updateDesignGenerationOptionsInDb(
+              currentVisitorId,
+              genId,
+              bounded
+            ).catch(() => {});
+          }
+          for (const opt of bounded) {
+            const viewId = optionIdToViewIdRef.current[opt.id];
+            if (viewId) {
+              void updateGeneratedViewInDb(currentVisitorId, viewId, opt).catch(
+                () => {}
+              );
+            }
+          }
+        }, 1200);
+      }
     },
     []
+  );
+
+  const handleSelectGalleryOption = useCallback(
+    (
+      artifactId: string,
+      option: LandscapeOptionItem,
+      viewMode: 'full' | 'compare'
+    ) => {
+      setActiveSelectedOption(option);
+
+      const currentVisitorId = visitorIdRef.current;
+      if (!currentVisitorId) return;
+
+      const genId = artifactToGenerationIdRef.current[artifactId] || null;
+      const viewId = optionIdToViewIdRef.current[option.id] || null;
+      const selectionId = `sel-${genId || artifactId}-o${option.optionNumber}`;
+
+      if (selectedDesignTimerRef.current) {
+        window.clearTimeout(selectedDesignTimerRef.current);
+      }
+
+      selectedDesignTimerRef.current = window.setTimeout(() => {
+        void upsertSelectedDesignToDb(currentVisitorId, {
+          selectionId,
+          generationId: genId,
+          viewId,
+          option,
+          viewMode,
+          city: activeCity,
+          lightCondition: activeLightCondition,
+        })
+          .then((persisted) => {
+            if (!persisted) return;
+            setSelectedDesigns((prev) => {
+              const filtered = prev.filter((item) => item.id !== persisted.id);
+              return [persisted, ...filtered].slice(0, 20);
+            });
+          })
+          .catch(() => {});
+      }, 350);
+    },
+    [activeCity, activeLightCondition]
   );
 
   const handleOrderDispatched = useCallback(
     (order: DispatchedWorkOrder) => {
       persistWorkOrders([order, ...workOrders].slice(0, 20));
+      if (visitorIdRef.current) {
+        void saveWorkOrderToDb(visitorIdRef.current, order).catch(() => {});
+      }
       setInspectorTab('orders');
       setMessages((prev) => [
         ...prev,
@@ -630,13 +957,20 @@ export default function AiScapePage() {
         savedAt: new Date().toISOString(),
         title:
           targetPlan?.title ||
+          activeSelectedOption?.title ||
           inspectedBeforeAfter?.title ||
           `${activeCity} Balcony Concept`,
         city: targetPlan?.city || activeCity,
         beforeAfter: inspectedBeforeAfter || undefined,
         designPlan: targetPlan,
+        selectedOption: activeSelectedOption || undefined,
       };
       persistSavedDesigns([snapshot, ...savedDesigns].slice(0, 12));
+      if (visitorIdRef.current) {
+        void saveSavedDesignToDb(visitorIdRef.current, snapshot).catch(
+          () => {}
+        );
+      }
       if (targetPlan) {
         setSavedPlanIds((prev) => ({ ...prev, [targetPlan.id]: true }));
       }
@@ -644,6 +978,7 @@ export default function AiScapePage() {
     },
     [
       latestDesignPlan,
+      activeSelectedOption,
       inspectedBeforeAfter,
       activeCity,
       savedDesigns,
@@ -678,9 +1013,223 @@ export default function AiScapePage() {
     setMobileInspectorOpen(false);
   }, []);
 
+  const handleRestoreGeneration = useCallback(
+    (record: PersistedGenerationRecord) => {
+      if (record.city) setActiveCity(record.city);
+      if (record.lightCondition) setActiveLightCondition(record.lightCondition);
+      if (record.beforeImagePreview) {
+        setActiveImageDataUrl(record.beforeImagePreview);
+        setPendingUploadDataUrl(record.beforeImagePreview);
+      }
+
+      const matchingViews = generatedViews
+        .filter((v) => v.generationId === record.id)
+        .sort((a, b) => a.optionNumber - b.optionNumber);
+
+      if (matchingViews.length > 0) {
+        const artifactId = `restored-gen-${record.id}-${Date.now()}`;
+        artifactToGenerationIdRef.current[artifactId] = record.id;
+
+        const restoredOptions: LandscapeOptionItem[] = matchingViews.map((v) => {
+          const optId = `restored-opt-${v.id}`;
+          optionIdToViewIdRef.current[optId] = v.id;
+          return {
+            id: optId,
+            optionNumber: v.optionNumber,
+            title: v.title,
+            styleLabel: v.styleLabel,
+            tagline: v.tagline || '',
+            summary: v.summary || '',
+            beforeImageUrl:
+              v.beforeImagePreview || record.beforeImagePreview || '',
+            afterImageUrl: v.afterImagePreview,
+            visualEditPrompt: v.visualEditPrompt || '',
+            estimatedSetupTime: v.estimatedSetupTime || 'Half-day setup',
+            maintenanceLevel: v.maintenanceLevel || 'Moderate',
+            currencyCode: v.currencyCode,
+            currencySymbol: v.currencySymbol,
+            plants: v.plants,
+            decorItems: v.decorItems,
+            costItems: v.costItems,
+            estimatedTotal: v.estimatedTotal,
+            tokenDepositAmount: v.tokenDepositAmount,
+          };
+        });
+
+        const restoredArtifact: LandscapeOptionsArtifact = {
+          id: artifactId,
+          type: 'landscape_options',
+          title: record.title,
+          city: record.city || activeCity,
+          lightCondition: record.lightCondition || activeLightCondition,
+          climateNote: `Restored ${restoredOptions.length} saved pictorial views from your studio history.`,
+          userRequestSummary: record.prompt,
+          beforeImageUrl:
+            record.beforeImagePreview ||
+            restoredOptions[0]?.beforeImageUrl ||
+            '',
+          options: restoredOptions,
+        };
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `restored-session-${Date.now()}`,
+            role: 'assistant',
+            content: `Restored ${restoredOptions.length} saved pictorial views from "${record.title}".`,
+            artifacts: [restoredArtifact],
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        setInspectorTab('studio');
+        setMobileInspectorOpen(false);
+        return;
+      }
+
+      if (record.prompt) {
+        setInputValue(record.prompt);
+      }
+      setInspectorTab('studio');
+      setMobileInspectorOpen(false);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+    },
+    [generatedViews, activeCity, activeLightCondition]
+  );
+
+  const handleReuseUploadedPhoto = useCallback(
+    (photo: PersistedUploadedPhoto) => {
+      activeUploadedPhotoIdRef.current = photo.id;
+      setSelectedSampleId(null);
+      setActiveImageDataUrl(photo.imagePreview);
+      setPendingUploadDataUrl(photo.imagePreview);
+      if (photo.city) setActiveCity(photo.city);
+      if (photo.lightCondition) setActiveLightCondition(photo.lightCondition);
+      setInspectorTab('studio');
+      setMobileInspectorOpen(false);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+    },
+    []
+  );
+
+  const handleDeleteUploadedPhoto = useCallback((id: string) => {
+    setUploadedPhotos((prev) => prev.filter((p) => p.id !== id));
+    if (visitorIdRef.current) {
+      void deleteUploadedPhotoFromDb(visitorIdRef.current, id).catch(() => {});
+    }
+  }, []);
+
+  const toLandscapeOptionFromSelected = useCallback(
+    (design: PersistedSelectedDesign): LandscapeOptionItem => ({
+      id: design.viewId || design.id,
+      optionNumber: design.optionNumber,
+      title: design.title,
+      styleLabel: design.styleLabel,
+      tagline: `${design.viewMode === 'compare' ? 'Before / After view' : 'Full design view'} saved from your selection`,
+      summary: `Restored selected layout for ${design.city || activeCity}.`,
+      beforeImageUrl: design.beforeImagePreview || design.afterImagePreview || '',
+      afterImageUrl: design.afterImagePreview,
+      visualEditPrompt: '',
+      estimatedSetupTime: 'Half-day setup',
+      maintenanceLevel: 'Moderate',
+      currencyCode: design.currencyCode,
+      currencySymbol: design.currencySymbol,
+      plants: design.plants,
+      decorItems: design.decorItems,
+      costItems: design.costItems,
+      estimatedTotal: design.estimatedTotal,
+      tokenDepositAmount: design.tokenDepositAmount,
+    }),
+    [activeCity]
+  );
+
+  const handleRestoreSelectedDesign = useCallback(
+    (design: PersistedSelectedDesign) => {
+      const option = toLandscapeOptionFromSelected(design);
+      setActiveSelectedOption(option);
+      if (design.city) setActiveCity(design.city);
+      if (design.lightCondition) setActiveLightCondition(design.lightCondition);
+      if (design.beforeImagePreview) {
+        setActiveImageDataUrl(design.beforeImagePreview);
+      }
+
+      const artifactId = `restored-sel-${design.id}-${Date.now()}`;
+      if (design.generationId) {
+        artifactToGenerationIdRef.current[artifactId] = design.generationId;
+      }
+      if (design.viewId) {
+        optionIdToViewIdRef.current[option.id] = design.viewId;
+      }
+
+      const restoredArtifact: LandscapeOptionsArtifact = {
+        id: artifactId,
+        type: 'landscape_options',
+        title: design.title,
+        city: design.city || activeCity,
+        lightCondition: design.lightCondition || activeLightCondition,
+        climateNote: 'Restored from your selected designs archive.',
+        userRequestSummary: design.title,
+        beforeImageUrl: option.beforeImageUrl,
+        options: [option],
+      };
+
+      if (option.afterImageUrl) {
+        setInspectedBeforeAfter({
+          id: `ba-${design.id}`,
+          type: 'before_after',
+          title: design.title,
+          summary: option.summary,
+          beforeImageUrl: option.beforeImageUrl,
+          afterImageUrl: option.afterImageUrl,
+          editInstructions: '',
+          preservedElements: [],
+        });
+      }
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `restored-sel-msg-${Date.now()}`,
+          role: 'assistant',
+          content: `Restored your selected design "${design.title}".`,
+          artifacts: [restoredArtifact],
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      setInspectorTab('studio');
+      setMobileInspectorOpen(false);
+    },
+    [toLandscapeOptionFromSelected, activeCity, activeLightCondition]
+  );
+
+  const handleBookSelectedDesign = useCallback(
+    (design: PersistedSelectedDesign) => {
+      const option = toLandscapeOptionFromSelected(design);
+      setMobileInspectorOpen(false);
+      setFinalizingTarget({
+        option,
+        city: design.city || activeCity,
+      });
+    },
+    [toLandscapeOptionFromSelected, activeCity]
+  );
+
+  const handleDeleteSelectedDesign = useCallback((id: string) => {
+    setSelectedDesigns((prev) => prev.filter((item) => item.id !== id));
+    if (visitorIdRef.current) {
+      void deleteSelectedDesignFromDb(visitorIdRef.current, id).catch(() => {});
+    }
+  }, []);
+
   const handleDeleteSavedDesign = useCallback(
     (id: string) => {
       persistSavedDesigns(savedDesigns.filter((item) => item.id !== id));
+      if (visitorIdRef.current) {
+        void deleteSavedDesignFromDb(visitorIdRef.current, id).catch(() => {});
+      }
     },
     [savedDesigns, persistSavedDesigns]
   );
@@ -689,6 +1238,7 @@ export default function AiScapePage() {
     setMessages([]);
     setInspectedBeforeAfter(null);
     setLatestDesignPlan(null);
+    setActiveSelectedOption(null);
     setPendingUploadDataUrl(null);
   };
 
@@ -1026,6 +1576,7 @@ export default function AiScapePage() {
                                     onOptionsUpdated={
                                       handleUpdateGalleryOptions
                                     }
+                                    onSelectOption={handleSelectGalleryOption}
                                     onInspectOptionBeforeAfter={(ba) => {
                                       setInspectedBeforeAfter(ba);
                                       setInspectorTab('studio');
@@ -1293,6 +1844,10 @@ export default function AiScapePage() {
             latestDesignPlan={latestDesignPlan}
             savedDesigns={savedDesigns}
             workOrders={workOrders}
+            generationHistory={generationHistory}
+            uploadedPhotos={uploadedPhotos}
+            selectedDesigns={selectedDesigns}
+            generatedViews={generatedViews}
             activeTab={inspectorTab}
             onTabChange={setInspectorTab}
             onSelectSample={(sample) => void handleLoadSample(sample)}
@@ -1308,10 +1863,17 @@ export default function AiScapePage() {
               setActiveImageDataUrl(null);
               setPendingUploadDataUrl(null);
               setSelectedSampleId(null);
+              activeUploadedPhotoIdRef.current = null;
             }}
             onSaveCurrentDesign={() => handleSaveDesignSnapshot()}
             onLoadSavedDesign={handleRestoreSavedDesign}
             onDeleteSavedDesign={handleDeleteSavedDesign}
+            onRestoreGeneration={handleRestoreGeneration}
+            onReuseUploadedPhoto={handleReuseUploadedPhoto}
+            onDeleteUploadedPhoto={handleDeleteUploadedPhoto}
+            onRestoreSelectedDesign={handleRestoreSelectedDesign}
+            onBookSelectedDesign={handleBookSelectedDesign}
+            onDeleteSelectedDesign={handleDeleteSelectedDesign}
             onInspectWorkOrder={(order) => setViewingWorkOrder(order)}
             onQuickPrompt={(prompt) => void sendMessage(prompt)}
             isSending={isSending}
@@ -1344,6 +1906,10 @@ export default function AiScapePage() {
               latestDesignPlan={latestDesignPlan}
               savedDesigns={savedDesigns}
               workOrders={workOrders}
+              generationHistory={generationHistory}
+              uploadedPhotos={uploadedPhotos}
+              selectedDesigns={selectedDesigns}
+              generatedViews={generatedViews}
               activeTab={inspectorTab}
               onTabChange={setInspectorTab}
               onSelectSample={(sample) => void handleLoadSample(sample)}
@@ -1359,10 +1925,17 @@ export default function AiScapePage() {
                 setActiveImageDataUrl(null);
                 setPendingUploadDataUrl(null);
                 setSelectedSampleId(null);
+                activeUploadedPhotoIdRef.current = null;
               }}
               onSaveCurrentDesign={() => handleSaveDesignSnapshot()}
               onLoadSavedDesign={handleRestoreSavedDesign}
               onDeleteSavedDesign={handleDeleteSavedDesign}
+              onRestoreGeneration={handleRestoreGeneration}
+              onReuseUploadedPhoto={handleReuseUploadedPhoto}
+              onDeleteUploadedPhoto={handleDeleteUploadedPhoto}
+              onRestoreSelectedDesign={handleRestoreSelectedDesign}
+              onBookSelectedDesign={handleBookSelectedDesign}
+              onDeleteSelectedDesign={handleDeleteSelectedDesign}
               onInspectWorkOrder={(order) => {
                 setMobileInspectorOpen(false);
                 setViewingWorkOrder(order);

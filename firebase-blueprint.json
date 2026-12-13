@@ -1,0 +1,881 @@
+{
+  "entities": {
+    "VisitorProfile": {
+      "title": "VisitorProfile",
+      "description": "Anonymous visitor record identified by cryptographic cookie token, IP address metadata, location, and device context, ready to attach to a future authenticated userId.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "description": "Cryptographic visitor session identifier persisted via HTTP cookie.",
+          "minLength": 20,
+          "maxLength": 64,
+          "pattern": "^vis_[a-f0-9]{36}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Optional Firebase Auth UID linked once login is implemented (null while anonymous).",
+          "maxLength": 128
+        },
+        "cookieId": {
+          "type": "string",
+          "description": "Server-issued cookie identifier associated with this browser.",
+          "minLength": 8,
+          "maxLength": 128
+        },
+        "ipAddress": {
+          "type": "string",
+          "description": "Visitor IP address observed by the server.",
+          "maxLength": 64
+        },
+        "ipHash": {
+          "type": "string",
+          "description": "HMAC-SHA256 hash of the visitor IP address for correlation.",
+          "maxLength": 128
+        },
+        "city": {
+          "type": "string",
+          "description": "Active city or neighborhood selected by the visitor.",
+          "maxLength": 160
+        },
+        "coordinates": {
+          "type": "object",
+          "description": "Optional GPS or Google Maps latitude/longitude coordinates."
+        },
+        "lightCondition": {
+          "type": "string",
+          "description": "Active lighting condition selected for landscaping.",
+          "enum": ["low-light", "medium indirect light", "outdoor full sun"],
+          "maxLength": 64
+        },
+        "timezone": {
+          "type": "string",
+          "description": "Client IANA timezone identifier.",
+          "maxLength": 64
+        },
+        "locale": {
+          "type": "string",
+          "description": "Preferred browser or Accept-Language locale.",
+          "maxLength": 32
+        },
+        "userAgent": {
+          "type": "string",
+          "description": "Client browser user agent string.",
+          "maxLength": 300
+        },
+        "platform": {
+          "type": "string",
+          "description": "Client OS/device platform.",
+          "maxLength": 80
+        },
+        "screenResolution": {
+          "type": "string",
+          "description": "Client viewport/screen dimensions.",
+          "maxLength": 32
+        },
+        "referrer": {
+          "type": "string",
+          "description": "Landing document referrer.",
+          "maxLength": 300
+        },
+        "visitCount": {
+          "type": "number",
+          "description": "Total recorded visits for this visitor."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "visitorId",
+        "cookieId",
+        "ipAddress",
+        "ipHash",
+        "city",
+        "lightCondition",
+        "visitCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UploadedPhoto": {
+      "title": "UploadedPhoto",
+      "description": "User-uploaded space photo or selected sample photo stored immediately per visitor and linkable to userId.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Uploaded photo document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Owning visitorId.",
+          "minLength": 20,
+          "maxLength": 64,
+          "pattern": "^vis_[a-f0-9]{36}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Optional authenticated UID once login is added.",
+          "maxLength": 128
+        },
+        "source": {
+          "type": "string",
+          "description": "Whether the picture came from a direct user upload or a sample space.",
+          "enum": ["upload", "sample"],
+          "maxLength": 16
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Original filename or sample label.",
+          "maxLength": 180
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Image MIME type.",
+          "maxLength": 64
+        },
+        "city": {
+          "type": "string",
+          "description": "Site city when uploaded.",
+          "maxLength": 160
+        },
+        "lightCondition": {
+          "type": "string",
+          "description": "Light condition when uploaded.",
+          "maxLength": 64
+        },
+        "imagePreview": {
+          "type": "string",
+          "description": "URL or compressed JPEG data URL (<= 220KB) of the uploaded picture.",
+          "maxLength": 220000
+        },
+        "width": {
+          "type": "number",
+          "description": "Original image width in pixels."
+        },
+        "height": {
+          "type": "number",
+          "description": "Original image height in pixels."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "visitorId",
+        "source",
+        "fileName",
+        "mimeType",
+        "city",
+        "lightCondition",
+        "imagePreview",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DesignGeneration": {
+      "title": "DesignGeneration",
+      "description": "User prompt and AI-generated landscaping session stored per visitor and linkable to userId.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Generation document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Owning visitorId.",
+          "minLength": 20,
+          "maxLength": 64,
+          "pattern": "^vis_[a-f0-9]{36}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Optional authenticated UID once login is added.",
+          "maxLength": 128
+        },
+        "uploadedPhotoId": {
+          "type": "string",
+          "description": "Optional reference to the UploadedPhoto document used.",
+          "maxLength": 128
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Original typed or voice-transcribed user request.",
+          "maxLength": 2000
+        },
+        "assistantReply": {
+          "type": "string",
+          "description": "Assistant narrative reply.",
+          "maxLength": 4000
+        },
+        "city": {
+          "type": "string",
+          "description": "City or neighborhood used during generation.",
+          "maxLength": 160
+        },
+        "lightCondition": {
+          "type": "string",
+          "description": "Lighting condition used during generation.",
+          "maxLength": 64
+        },
+        "artifactType": {
+          "type": "string",
+          "description": "Primary artifact type produced in this turn.",
+          "enum": ["landscape_options", "before_after", "design_plan", "chat_only"],
+          "maxLength": 32
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title for this generation.",
+          "maxLength": 200
+        },
+        "optionCount": {
+          "type": "number",
+          "description": "Number of landscape options generated (0-9)."
+        },
+        "optionsSummary": {
+          "type": "array",
+          "description": "Compact metadata for up to 9 generated options including pricing and excluded items."
+        },
+        "beforeImagePreview": {
+          "type": "string",
+          "description": "Image path or compressed thumbnail data URL.",
+          "maxLength": 220000
+        },
+        "afterImagePreview": {
+          "type": "string",
+          "description": "Image path or compressed thumbnail data URL.",
+          "maxLength": 220000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "visitorId",
+        "prompt",
+        "assistantReply",
+        "city",
+        "lightCondition",
+        "artifactType",
+        "title",
+        "optionCount",
+        "optionsSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GeneratedView": {
+      "title": "GeneratedView",
+      "description": "Individual AI-generated pictorial view (each of the 9 landscape options or before/after renders) with full rendered preview, plant care, decor, and itemized costs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Generated view document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Owning visitorId.",
+          "minLength": 20,
+          "maxLength": 64,
+          "pattern": "^vis_[a-f0-9]{36}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Optional authenticated UID once login is added.",
+          "maxLength": 128
+        },
+        "generationId": {
+          "type": "string",
+          "description": "Parent generation session ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "optionNumber": {
+          "type": "number",
+          "description": "Option index (1-9)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Generated option title.",
+          "maxLength": 200
+        },
+        "styleLabel": {
+          "type": "string",
+          "description": "Design style category.",
+          "maxLength": 120
+        },
+        "tagline": {
+          "type": "string",
+          "description": "Short tagline.",
+          "maxLength": 240
+        },
+        "summary": {
+          "type": "string",
+          "description": "Design description summary.",
+          "maxLength": 1500
+        },
+        "visualEditPrompt": {
+          "type": "string",
+          "description": "Prompt used to render this pictorial view.",
+          "maxLength": 2000
+        },
+        "estimatedSetupTime": {
+          "type": "string",
+          "description": "Estimated installation time.",
+          "maxLength": 80
+        },
+        "maintenanceLevel": {
+          "type": "string",
+          "description": "Maintenance level label.",
+          "enum": ["Low", "Moderate", "Lush Care"],
+          "maxLength": 32
+        },
+        "city": {
+          "type": "string",
+          "description": "Location city.",
+          "maxLength": 160
+        },
+        "lightCondition": {
+          "type": "string",
+          "description": "Light condition.",
+          "maxLength": 64
+        },
+        "beforeImagePreview": {
+          "type": "string",
+          "description": "Compressed original space preview.",
+          "maxLength": 220000
+        },
+        "afterImagePreview": {
+          "type": "string",
+          "description": "Compressed rendered pictorial view.",
+          "maxLength": 220000
+        },
+        "currencyCode": {
+          "type": "string",
+          "description": "Currency code.",
+          "maxLength": 12
+        },
+        "currencySymbol": {
+          "type": "string",
+          "description": "Currency symbol.",
+          "maxLength": 8
+        },
+        "estimatedTotal": {
+          "type": "number",
+          "description": "Estimated total cost."
+        },
+        "tokenDepositAmount": {
+          "type": "number",
+          "description": "Booking deposit amount."
+        },
+        "plants": {
+          "type": "array",
+          "description": "Plant list with care and maintenance details (max 24)."
+        },
+        "decorItems": {
+          "type": "array",
+          "description": "Planters and decor materials list (max 24)."
+        },
+        "costItems": {
+          "type": "array",
+          "description": "Itemized cost breakdown including excluded flags (max 40)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "visitorId",
+        "generationId",
+        "optionNumber",
+        "title",
+        "styleLabel",
+        "city",
+        "lightCondition",
+        "currencyCode",
+        "currencySymbol",
+        "estimatedTotal",
+        "tokenDepositAmount",
+        "plants",
+        "decorItems",
+        "costItems",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SelectedDesign": {
+      "title": "SelectedDesign",
+      "description": "User-selected landscaping design and inspected view mode (Full Design or Compare Before/After), including any customized/removed cost items.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Selection document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Owning visitorId.",
+          "minLength": 20,
+          "maxLength": 64,
+          "pattern": "^vis_[a-f0-9]{36}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Optional authenticated UID once login is added.",
+          "maxLength": 128
+        },
+        "generationId": {
+          "type": "string",
+          "description": "Source generation session ID.",
+          "maxLength": 128
+        },
+        "viewId": {
+          "type": "string",
+          "description": "Source generated view ID.",
+          "maxLength": 128
+        },
+        "optionNumber": {
+          "type": "number",
+          "description": "Selected option number (1-9)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Selected design title.",
+          "maxLength": 200
+        },
+        "styleLabel": {
+          "type": "string",
+          "description": "Selected design style label.",
+          "maxLength": 120
+        },
+        "viewMode": {
+          "type": "string",
+          "description": "User-selected picture view mode.",
+          "enum": ["full", "compare"],
+          "maxLength": 16
+        },
+        "city": {
+          "type": "string",
+          "description": "Location city.",
+          "maxLength": 160
+        },
+        "lightCondition": {
+          "type": "string",
+          "description": "Light condition.",
+          "maxLength": 64
+        },
+        "beforeImagePreview": {
+          "type": "string",
+          "description": "Compressed original space preview.",
+          "maxLength": 220000
+        },
+        "afterImagePreview": {
+          "type": "string",
+          "description": "Compressed rendered selected design preview.",
+          "maxLength": 220000
+        },
+        "currencyCode": {
+          "type": "string",
+          "description": "Currency code.",
+          "maxLength": 12
+        },
+        "currencySymbol": {
+          "type": "string",
+          "description": "Currency symbol.",
+          "maxLength": 8
+        },
+        "estimatedTotal": {
+          "type": "number",
+          "description": "Active adjusted total after any removed items."
+        },
+        "tokenDepositAmount": {
+          "type": "number",
+          "description": "Adjusted deposit amount."
+        },
+        "excludedItems": {
+          "type": "array",
+          "description": "List of item names marked removed by the user (max 40)."
+        },
+        "costItems": {
+          "type": "array",
+          "description": "Itemized cost lines with excluded flags (max 40)."
+        },
+        "plants": {
+          "type": "array",
+          "description": "Plants in the selected design (max 24)."
+        },
+        "decorItems": {
+          "type": "array",
+          "description": "Decor and pots in the selected design (max 24)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "visitorId",
+        "optionNumber",
+        "title",
+        "styleLabel",
+        "viewMode",
+        "city",
+        "lightCondition",
+        "currencyCode",
+        "currencySymbol",
+        "estimatedTotal",
+        "tokenDepositAmount",
+        "excludedItems",
+        "costItems",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedDesign": {
+      "title": "SavedDesign",
+      "description": "User-bookmarked landscaping design snapshot stored per visitor and linkable to userId.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Saved design document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Owning visitorId.",
+          "minLength": 20,
+          "maxLength": 64,
+          "pattern": "^vis_[a-f0-9]{36}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Optional authenticated UID once login is added.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Saved design title.",
+          "maxLength": 200
+        },
+        "city": {
+          "type": "string",
+          "description": "Location city for the design.",
+          "maxLength": 160
+        },
+        "savedAtIso": {
+          "type": "string",
+          "description": "ISO timestamp when saved.",
+          "maxLength": 40
+        },
+        "beforeImagePreview": {
+          "type": "string",
+          "description": "Before space URL or compressed thumbnail.",
+          "maxLength": 220000
+        },
+        "afterImagePreview": {
+          "type": "string",
+          "description": "Rendered design URL or compressed thumbnail.",
+          "maxLength": 220000
+        },
+        "beforeAfterSummary": {
+          "type": "string",
+          "description": "Before/after summary text.",
+          "maxLength": 1000
+        },
+        "editInstructions": {
+          "type": "string",
+          "description": "Visual edit prompt used to generate the render.",
+          "maxLength": 1500
+        },
+        "currencySymbol": {
+          "type": "string",
+          "description": "Localized currency symbol.",
+          "maxLength": 8
+        },
+        "estimatedTotal": {
+          "type": "number",
+          "description": "Estimated total cost."
+        },
+        "designPlan": {
+          "type": "object",
+          "description": "Optional compact localized planting and cost breakdown plan."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "visitorId",
+        "title",
+        "city",
+        "savedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkOrder": {
+      "title": "WorkOrder",
+      "description": "Dispatched/booked gardener work order with customer booking details isolated under the visitor's private path and linkable to userId.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "description": "Work order ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Owning visitorId.",
+          "minLength": 20,
+          "maxLength": 64,
+          "pattern": "^vis_[a-f0-9]{36}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Optional authenticated UID once login is added.",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "description": "Order fulfillment status.",
+          "enum": [
+            "Token Paid — Dispatched to Gardener",
+            "Site Visit Scheduled",
+            "Completed",
+            "Cancelled"
+          ],
+          "maxLength": 64
+        },
+        "createdAtIso": {
+          "type": "string",
+          "description": "ISO timestamp when dispatched.",
+          "maxLength": 40
+        },
+        "city": {
+          "type": "string",
+          "description": "Site city.",
+          "maxLength": 160
+        },
+        "optionTitle": {
+          "type": "string",
+          "description": "Selected landscaping design title.",
+          "maxLength": 200
+        },
+        "styleLabel": {
+          "type": "string",
+          "description": "Style category label.",
+          "maxLength": 120
+        },
+        "beforeImagePreview": {
+          "type": "string",
+          "description": "Compressed before photo preview.",
+          "maxLength": 220000
+        },
+        "afterImagePreview": {
+          "type": "string",
+          "description": "Compressed rendered design preview.",
+          "maxLength": 220000
+        },
+        "gardenerPartner": {
+          "type": "string",
+          "description": "Assigned local gardening partner.",
+          "maxLength": 160
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer full name (PII isolated to owner path).",
+          "maxLength": 120
+        },
+        "customerPhone": {
+          "type": "string",
+          "description": "Customer phone number (PII isolated to owner path).",
+          "maxLength": 40
+        },
+        "siteAddress": {
+          "type": "string",
+          "description": "Site installation address (PII isolated to owner path).",
+          "maxLength": 300
+        },
+        "preferredDate": {
+          "type": "string",
+          "description": "Preferred visit date.",
+          "maxLength": 40
+        },
+        "preferredSlot": {
+          "type": "string",
+          "description": "Preferred time slot.",
+          "maxLength": 80
+        },
+        "specialNotes": {
+          "type": "string",
+          "description": "Optional installation notes.",
+          "maxLength": 500
+        },
+        "paymentMethod": {
+          "type": "string",
+          "description": "Booking token payment method.",
+          "enum": ["UPI", "Card", "NetBanking"],
+          "maxLength": 24
+        },
+        "currencyCode": {
+          "type": "string",
+          "description": "ISO currency code.",
+          "maxLength": 12
+        },
+        "currencySymbol": {
+          "type": "string",
+          "description": "Currency symbol.",
+          "maxLength": 8
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of itemized materials and plants (max 40)."
+        },
+        "totalAmount": {
+          "type": "number",
+          "description": "Total itemized amount."
+        },
+        "tokenPaid": {
+          "type": "number",
+          "description": "Booking token paid upfront."
+        },
+        "balanceOnCompletion": {
+          "type": "number",
+          "description": "Remaining balance due on completion."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "orderId",
+        "visitorId",
+        "status",
+        "createdAtIso",
+        "city",
+        "optionTitle",
+        "styleLabel",
+        "gardenerPartner",
+        "customerName",
+        "customerPhone",
+        "siteAddress",
+        "preferredDate",
+        "preferredSlot",
+        "paymentMethod",
+        "currencyCode",
+        "currencySymbol",
+        "items",
+        "totalAmount",
+        "tokenPaid",
+        "balanceOnCompletion",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/visitors/{visitorId}": {
+      "schema": { "$ref": "#/entities/VisitorProfile" },
+      "description": "Visitor identity profile storing cookie ID, IP metadata, location, light condition, device context, and optional future userId."
+    },
+    "/visitors/{visitorId}/uploadedPhotos/{photoId}": {
+      "schema": { "$ref": "#/entities/UploadedPhoto" },
+      "description": "All user-uploaded space photos and selected sample photos persisted per visitor."
+    },
+    "/visitors/{visitorId}/generations/{generationId}": {
+      "schema": { "$ref": "#/entities/DesignGeneration" },
+      "description": "User prompts and AI-generated landscaping session records for a visitor."
+    },
+    "/visitors/{visitorId}/generatedViews/{viewId}": {
+      "schema": { "$ref": "#/entities/GeneratedView" },
+      "description": "Every individual AI-generated pictorial view (all 9 options + before/after renders) with full image previews, plant care, decor, and cost breakdowns."
+    },
+    "/visitors/{visitorId}/selectedDesigns/{selectionId}": {
+      "schema": { "$ref": "#/entities/SelectedDesign" },
+      "description": "User-selected designs and inspected views (Full Design / Compare Before-After) including removed/adjusted cost items."
+    },
+    "/visitors/{visitorId}/savedDesigns/{designId}": {
+      "schema": { "$ref": "#/entities/SavedDesign" },
+      "description": "Bookmarked design snapshots for a visitor."
+    },
+    "/visitors/{visitorId}/workOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/WorkOrder" },
+      "description": "Booked and dispatched gardener work orders isolated per visitor."
+    }
+  }
+}

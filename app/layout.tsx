@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Fraunces, Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google';
 import { GmpQuotaGuard } from '@/components/GmpQuotaGuard';
+import { FirestoreErrorBoundary } from '@/components/FirestoreErrorBoundary';
 import './globals.css';
 
 const fraunces = Fraunces({
@@ -52,7 +53,7 @@ export default function RootLayout({
         className="min-h-screen bg-[#F6F4EE] text-[#181C18] antialiased selection:bg-[#1B3B2B]/15 selection:text-[#1B3B2B]"
       >
         <GmpQuotaGuard />
-        {children}
+        <FirestoreErrorBoundary>{children}</FirestoreErrorBoundary>
       </body>
     </html>
   );

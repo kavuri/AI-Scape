@@ -207,3 +207,107 @@ export interface ChatHistoryTurn {
   content: string;
   hasImage?: boolean;
 }
+
+export interface PersistedGenerationOptionSummary {
+  id: string;
+  optionNumber: number;
+  title: string;
+  styleLabel: string;
+  tagline: string;
+  maintenanceLevel: string;
+  currencyCode: string;
+  currencySymbol: string;
+  estimatedTotal: number;
+  tokenDepositAmount: number;
+  plantCount: number;
+  decorCount: number;
+  excludedItems: string[];
+}
+
+export interface PersistedGenerationRecord {
+  id: string;
+  visitorId: string;
+  userId?: string | null;
+  uploadedPhotoId?: string | null;
+  prompt: string;
+  assistantReply: string;
+  city: string;
+  lightCondition: string;
+  artifactType: 'landscape_options' | 'before_after' | 'design_plan' | 'chat_only';
+  title: string;
+  optionCount: number;
+  optionsSummary: PersistedGenerationOptionSummary[];
+  beforeImagePreview?: string;
+  afterImagePreview?: string;
+  createdAtMs: number;
+}
+
+export interface PersistedUploadedPhoto {
+  id: string;
+  visitorId: string;
+  userId?: string | null;
+  source: 'upload' | 'sample';
+  fileName: string;
+  mimeType: string;
+  city: string;
+  lightCondition: string;
+  imagePreview: string;
+  width?: number;
+  height?: number;
+  createdAtMs: number;
+}
+
+export interface PersistedGeneratedView {
+  id: string;
+  visitorId: string;
+  userId?: string | null;
+  generationId: string;
+  optionNumber: number;
+  title: string;
+  styleLabel: string;
+  tagline?: string;
+  summary?: string;
+  visualEditPrompt?: string;
+  estimatedSetupTime?: string;
+  maintenanceLevel?: 'Low' | 'Moderate' | 'Lush Care';
+  city: string;
+  lightCondition: string;
+  beforeImagePreview?: string;
+  afterImagePreview?: string;
+  currencyCode: string;
+  currencySymbol: string;
+  estimatedTotal: number;
+  tokenDepositAmount: number;
+  plants: LandscapeOptionItem['plants'];
+  decorItems: LandscapeOptionItem['decorItems'];
+  costItems: CostLineItem[];
+  createdAtMs: number;
+}
+
+export interface PersistedSelectedDesign {
+  id: string;
+  visitorId: string;
+  userId?: string | null;
+  generationId?: string | null;
+  viewId?: string | null;
+  optionNumber: number;
+  title: string;
+  styleLabel: string;
+  viewMode: 'full' | 'compare';
+  city: string;
+  lightCondition: string;
+  beforeImagePreview?: string;
+  afterImagePreview?: string;
+  currencyCode: string;
+  currencySymbol: string;
+  estimatedTotal: number;
+  tokenDepositAmount: number;
+  excludedItems: string[];
+  costItems: CostLineItem[];
+  plants: LandscapeOptionItem['plants'];
+  decorItems: LandscapeOptionItem['decorItems'];
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+

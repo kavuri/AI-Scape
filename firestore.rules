@@ -1,0 +1,870 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidVisitorId(id) {
+      return id is string && id.size() == 40 && id.matches('^vis_[a-f0-9]{36}$');
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalPositiveNumber(data, field, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= 0 && data[field] <= maxVal);
+    }
+
+    function isValidCoordinates(data) {
+      return !('coordinates' in data) || data.coordinates == null || (
+        data.coordinates is map &&
+        data.coordinates.keys().hasAll(['lat', 'lng']) &&
+        data.coordinates.keys().hasOnly(['lat', 'lng']) &&
+        data.coordinates.lat is number &&
+        data.coordinates.lat >= -90 && data.coordinates.lat <= 90 &&
+        data.coordinates.lng is number &&
+        data.coordinates.lng >= -180 && data.coordinates.lng <= 180
+      );
+    }
+
+    // Only a verified authenticated user can assign or own a non-null userId
+    function isValidUserIdField(data) {
+      return !('userId' in data) || data.userId == null || (
+        isVerifiedUser() &&
+        data.userId is string &&
+        data.userId.size() >= 1 &&
+        data.userId.size() <= 128 &&
+        data.userId == request.auth.uid
+      );
+    }
+
+    // Once a visitor profile is claimed by a userId, only that verified user can access it
+    function canAccessVisitorData(visitorData) {
+      return (
+        (!('userId' in visitorData) || visitorData.userId == null) ||
+        (isVerifiedUser() && visitorData.userId == request.auth.uid)
+      );
+    }
+
+    // Master Gate: verify parent visitor exists and caller is authorized for it
+    function canAccessParentVisitor(visitorId) {
+      return isValidVisitorId(visitorId) &&
+        exists(/databases/$(database)/documents/visitors/$(visitorId)) &&
+        canAccessVisitorData(get(/databases/$(database)/documents/visitors/$(visitorId)).data);
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (synchronized with firebase-blueprint.json)
+    // -------------------------------------------------------------------------
+    function isValidVisitorProfile(data) {
+      return data.keys().hasAll([
+          'visitorId',
+          'cookieId',
+          'ipAddress',
+          'ipHash',
+          'city',
+          'lightCondition',
+          'visitCount',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'visitorId',
+          'userId',
+          'cookieId',
+          'ipAddress',
+          'ipHash',
+          'city',
+          'coordinates',
+          'lightCondition',
+          'timezone',
+          'locale',
+          'userAgent',
+          'platform',
+          'screenResolution',
+          'referrer',
+          'visitCount',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidVisitorId(data.visitorId) &&
+        isValidUserIdField(data) &&
+        data.cookieId is string && data.cookieId.size() >= 8 && data.cookieId.size() <= 128 &&
+        data.ipAddress is string && data.ipAddress.size() <= 64 &&
+        data.ipHash is string && data.ipHash.size() <= 128 &&
+        data.city is string && data.city.size() <= 160 &&
+        isValidCoordinates(data) &&
+        data.lightCondition is string && data.lightCondition.size() <= 64 &&
+        data.lightCondition in ['low-light', 'medium indirect light', 'outdoor full sun'] &&
+        isOptionalString(data, 'timezone', 64) &&
+        isOptionalString(data, 'locale', 32) &&
+        isOptionalString(data, 'userAgent', 300) &&
+        isOptionalString(data, 'platform', 80) &&
+        isOptionalString(data, 'screenResolution', 32) &&
+        isOptionalString(data, 'referrer', 300) &&
+        data.visitCount is number && data.visitCount >= 1 && data.visitCount <= 1000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUploadedPhoto(data) {
+      return data.keys().hasAll([
+          'id',
+          'visitorId',
+          'source',
+          'fileName',
+          'mimeType',
+          'city',
+          'lightCondition',
+          'imagePreview',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'visitorId',
+          'userId',
+          'source',
+          'fileName',
+          'mimeType',
+          'city',
+          'lightCondition',
+          'imagePreview',
+          'width',
+          'height',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidVisitorId(data.visitorId) &&
+        isValidUserIdField(data) &&
+        data.source is string && data.source.size() <= 16 &&
+        data.source in ['upload', 'sample'] &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.mimeType is string && data.mimeType.size() <= 64 &&
+        data.city is string && data.city.size() <= 160 &&
+        data.lightCondition is string && data.lightCondition.size() <= 64 &&
+        data.imagePreview is string && data.imagePreview.size() <= 220000 &&
+        isOptionalPositiveNumber(data, 'width', 20000) &&
+        isOptionalPositiveNumber(data, 'height', 20000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDesignGeneration(data) {
+      return data.keys().hasAll([
+          'id',
+          'visitorId',
+          'prompt',
+          'assistantReply',
+          'city',
+          'lightCondition',
+          'artifactType',
+          'title',
+          'optionCount',
+          'optionsSummary',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'visitorId',
+          'userId',
+          'uploadedPhotoId',
+          'prompt',
+          'assistantReply',
+          'city',
+          'lightCondition',
+          'artifactType',
+          'title',
+          'optionCount',
+          'optionsSummary',
+          'beforeImagePreview',
+          'afterImagePreview',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidVisitorId(data.visitorId) &&
+        isValidUserIdField(data) &&
+        isOptionalString(data, 'uploadedPhotoId', 128) &&
+        data.prompt is string && data.prompt.size() <= 2000 &&
+        data.assistantReply is string && data.assistantReply.size() <= 4000 &&
+        data.city is string && data.city.size() <= 160 &&
+        data.lightCondition is string && data.lightCondition.size() <= 64 &&
+        data.artifactType is string && data.artifactType.size() <= 32 &&
+        data.artifactType in ['landscape_options', 'before_after', 'design_plan', 'chat_only'] &&
+        data.title is string && data.title.size() <= 200 &&
+        data.optionCount is number && data.optionCount >= 0 && data.optionCount <= 9 &&
+        data.optionsSummary is list && data.optionsSummary.size() <= 9 &&
+        (data.optionsSummary.size() == 0 || data.optionsSummary[0] is map) &&
+        isOptionalString(data, 'beforeImagePreview', 220000) &&
+        isOptionalString(data, 'afterImagePreview', 220000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGeneratedView(data) {
+      return data.keys().hasAll([
+          'id',
+          'visitorId',
+          'generationId',
+          'optionNumber',
+          'title',
+          'styleLabel',
+          'city',
+          'lightCondition',
+          'currencyCode',
+          'currencySymbol',
+          'estimatedTotal',
+          'tokenDepositAmount',
+          'plants',
+          'decorItems',
+          'costItems',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'visitorId',
+          'userId',
+          'generationId',
+          'optionNumber',
+          'title',
+          'styleLabel',
+          'tagline',
+          'summary',
+          'visualEditPrompt',
+          'estimatedSetupTime',
+          'maintenanceLevel',
+          'city',
+          'lightCondition',
+          'beforeImagePreview',
+          'afterImagePreview',
+          'currencyCode',
+          'currencySymbol',
+          'estimatedTotal',
+          'tokenDepositAmount',
+          'plants',
+          'decorItems',
+          'costItems',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidVisitorId(data.visitorId) &&
+        isValidUserIdField(data) &&
+        isValidId(data.generationId) &&
+        data.optionNumber is number && data.optionNumber >= 1 && data.optionNumber <= 9 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.styleLabel is string && data.styleLabel.size() <= 120 &&
+        isOptionalString(data, 'tagline', 240) &&
+        isOptionalString(data, 'summary', 1500) &&
+        isOptionalString(data, 'visualEditPrompt', 2000) &&
+        isOptionalString(data, 'estimatedSetupTime', 80) &&
+        (!('maintenanceLevel' in data) || data.maintenanceLevel == null || (
+          data.maintenanceLevel is string && data.maintenanceLevel.size() <= 32 &&
+          data.maintenanceLevel in ['Low', 'Moderate', 'Lush Care']
+        )) &&
+        data.city is string && data.city.size() <= 160 &&
+        data.lightCondition is string && data.lightCondition.size() <= 64 &&
+        isOptionalString(data, 'beforeImagePreview', 220000) &&
+        isOptionalString(data, 'afterImagePreview', 220000) &&
+        data.currencyCode is string && data.currencyCode.size() <= 12 &&
+        data.currencySymbol is string && data.currencySymbol.size() <= 8 &&
+        data.estimatedTotal is number && data.estimatedTotal >= 0 &&
+        data.tokenDepositAmount is number && data.tokenDepositAmount >= 0 &&
+        data.plants is list && data.plants.size() <= 24 &&
+        (data.plants.size() == 0 || data.plants[0] is map) &&
+        data.decorItems is list && data.decorItems.size() <= 24 &&
+        (data.decorItems.size() == 0 || data.decorItems[0] is map) &&
+        data.costItems is list && data.costItems.size() <= 40 &&
+        (data.costItems.size() == 0 || data.costItems[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSelectedDesign(data) {
+      return data.keys().hasAll([
+          'id',
+          'visitorId',
+          'optionNumber',
+          'title',
+          'styleLabel',
+          'viewMode',
+          'city',
+          'lightCondition',
+          'currencyCode',
+          'currencySymbol',
+          'estimatedTotal',
+          'tokenDepositAmount',
+          'excludedItems',
+          'costItems',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'visitorId',
+          'userId',
+          'generationId',
+          'viewId',
+          'optionNumber',
+          'title',
+          'styleLabel',
+          'viewMode',
+          'city',
+          'lightCondition',
+          'beforeImagePreview',
+          'afterImagePreview',
+          'currencyCode',
+          'currencySymbol',
+          'estimatedTotal',
+          'tokenDepositAmount',
+          'excludedItems',
+          'costItems',
+          'plants',
+          'decorItems',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidVisitorId(data.visitorId) &&
+        isValidUserIdField(data) &&
+        isOptionalString(data, 'generationId', 128) &&
+        isOptionalString(data, 'viewId', 128) &&
+        data.optionNumber is number && data.optionNumber >= 1 && data.optionNumber <= 9 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.styleLabel is string && data.styleLabel.size() <= 120 &&
+        data.viewMode is string && data.viewMode.size() <= 16 &&
+        data.viewMode in ['full', 'compare'] &&
+        data.city is string && data.city.size() <= 160 &&
+        data.lightCondition is string && data.lightCondition.size() <= 64 &&
+        isOptionalString(data, 'beforeImagePreview', 220000) &&
+        isOptionalString(data, 'afterImagePreview', 220000) &&
+        data.currencyCode is string && data.currencyCode.size() <= 12 &&
+        data.currencySymbol is string && data.currencySymbol.size() <= 8 &&
+        data.estimatedTotal is number && data.estimatedTotal >= 0 &&
+        data.tokenDepositAmount is number && data.tokenDepositAmount >= 0 &&
+        data.excludedItems is list && data.excludedItems.size() <= 40 &&
+        (data.excludedItems.size() == 0 || data.excludedItems[0] is string) &&
+        data.costItems is list && data.costItems.size() <= 40 &&
+        (data.costItems.size() == 0 || data.costItems[0] is map) &&
+        (!('plants' in data) || data.plants == null || (data.plants is list && data.plants.size() <= 24 && (data.plants.size() == 0 || data.plants[0] is map))) &&
+        (!('decorItems' in data) || data.decorItems == null || (data.decorItems is list && data.decorItems.size() <= 24 && (data.decorItems.size() == 0 || data.decorItems[0] is map))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSavedDesign(data) {
+      return data.keys().hasAll([
+          'id',
+          'visitorId',
+          'title',
+          'city',
+          'savedAtIso',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'visitorId',
+          'userId',
+          'title',
+          'city',
+          'savedAtIso',
+          'beforeImagePreview',
+          'afterImagePreview',
+          'beforeAfterSummary',
+          'editInstructions',
+          'currencySymbol',
+          'estimatedTotal',
+          'designPlan',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidVisitorId(data.visitorId) &&
+        isValidUserIdField(data) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.city is string && data.city.size() <= 160 &&
+        data.savedAtIso is string && data.savedAtIso.size() <= 40 &&
+        isOptionalString(data, 'beforeImagePreview', 220000) &&
+        isOptionalString(data, 'afterImagePreview', 220000) &&
+        isOptionalString(data, 'beforeAfterSummary', 1000) &&
+        isOptionalString(data, 'editInstructions', 1500) &&
+        isOptionalString(data, 'currencySymbol', 8) &&
+        (!('estimatedTotal' in data) || data.estimatedTotal == null || (data.estimatedTotal is number && data.estimatedTotal >= 0)) &&
+        (!('designPlan' in data) || data.designPlan == null || data.designPlan is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkOrder(data) {
+      return data.keys().hasAll([
+          'orderId',
+          'visitorId',
+          'status',
+          'createdAtIso',
+          'city',
+          'optionTitle',
+          'styleLabel',
+          'gardenerPartner',
+          'customerName',
+          'customerPhone',
+          'siteAddress',
+          'preferredDate',
+          'preferredSlot',
+          'paymentMethod',
+          'currencyCode',
+          'currencySymbol',
+          'items',
+          'totalAmount',
+          'tokenPaid',
+          'balanceOnCompletion',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId',
+          'visitorId',
+          'userId',
+          'status',
+          'createdAtIso',
+          'city',
+          'optionTitle',
+          'styleLabel',
+          'beforeImagePreview',
+          'afterImagePreview',
+          'gardenerPartner',
+          'customerName',
+          'customerPhone',
+          'siteAddress',
+          'preferredDate',
+          'preferredSlot',
+          'specialNotes',
+          'paymentMethod',
+          'currencyCode',
+          'currencySymbol',
+          'items',
+          'totalAmount',
+          'tokenPaid',
+          'balanceOnCompletion',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.orderId) &&
+        isValidVisitorId(data.visitorId) &&
+        isValidUserIdField(data) &&
+        data.status is string && data.status.size() <= 64 &&
+        data.status in [
+          'Token Paid — Dispatched to Gardener',
+          'Site Visit Scheduled',
+          'Completed',
+          'Cancelled'
+        ] &&
+        data.createdAtIso is string && data.createdAtIso.size() <= 40 &&
+        data.city is string && data.city.size() <= 160 &&
+        data.optionTitle is string && data.optionTitle.size() >= 1 && data.optionTitle.size() <= 200 &&
+        data.styleLabel is string && data.styleLabel.size() <= 120 &&
+        isOptionalString(data, 'beforeImagePreview', 220000) &&
+        isOptionalString(data, 'afterImagePreview', 220000) &&
+        data.gardenerPartner is string && data.gardenerPartner.size() <= 160 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        data.customerPhone is string && data.customerPhone.size() >= 4 && data.customerPhone.size() <= 40 &&
+        data.siteAddress is string && data.siteAddress.size() >= 3 && data.siteAddress.size() <= 300 &&
+        data.preferredDate is string && data.preferredDate.size() <= 40 &&
+        data.preferredSlot is string && data.preferredSlot.size() <= 80 &&
+        isOptionalString(data, 'specialNotes', 500) &&
+        data.paymentMethod is string && data.paymentMethod.size() <= 24 &&
+        data.paymentMethod in ['UPI', 'Card', 'NetBanking'] &&
+        data.currencyCode is string && data.currencyCode.size() <= 12 &&
+        data.currencySymbol is string && data.currencySymbol.size() <= 8 &&
+        data.items is list && data.items.size() <= 40 &&
+        (data.items.size() == 0 || data.items[0] is map) &&
+        data.totalAmount is number && data.totalAmount >= 0 &&
+        data.tokenPaid is number && data.tokenPaid >= 0 &&
+        data.balanceOnCompletion is number && data.balanceOnCompletion >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /visitors/{visitorId}
+    // -------------------------------------------------------------------------
+    match /visitors/{visitorId} {
+      allow list: if false;
+
+      allow get: if isValidVisitorId(visitorId) && canAccessVisitorData(existing());
+
+      allow create: if isValidVisitorId(visitorId) &&
+        isValidVisitorProfile(incoming()) &&
+        incoming().visitorId == visitorId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidVisitorProfile(incoming()) &&
+        isValidVisitorId(visitorId) &&
+        canAccessVisitorData(existing()) &&
+        incoming().visitorId == existing().visitorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (!('userId' in existing()) ? !('userId' in incoming()) || incoming().userId == null : incoming().userId == existing().userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'cookieId',
+              'ipAddress',
+              'ipHash',
+              'city',
+              'coordinates',
+              'lightCondition',
+              'timezone',
+              'locale',
+              'userAgent',
+              'platform',
+              'screenResolution',
+              'referrer',
+              'visitCount',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isVerifiedUser() &&
+            (!('userId' in existing()) || existing().userId == null) &&
+            incoming().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /visitors/{visitorId}/uploadedPhotos/{photoId}
+      // -----------------------------------------------------------------------
+      match /uploadedPhotos/{photoId} {
+        allow get: if isValidId(photoId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow list: if isValidVisitorId(visitorId) &&
+          resource.data.visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow create: if isValidId(photoId) &&
+          isValidUploadedPhoto(incoming()) &&
+          incoming().id == photoId &&
+          incoming().visitorId == visitorId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId);
+
+        allow update: if isValidUploadedPhoto(incoming()) &&
+          isValidId(photoId) &&
+          existing().visitorId == visitorId &&
+          incoming().id == existing().id &&
+          incoming().visitorId == existing().visitorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'city',
+              'lightCondition',
+              'updatedAt'
+            ]) ||
+            (
+              isVerifiedUser() &&
+              (!('userId' in existing()) || existing().userId == null) &&
+              incoming().userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(photoId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /visitors/{visitorId}/generations/{generationId}
+      // -----------------------------------------------------------------------
+      match /generations/{generationId} {
+        allow get: if isValidId(generationId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow list: if isValidVisitorId(visitorId) &&
+          resource.data.visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow create: if isValidId(generationId) &&
+          isValidDesignGeneration(incoming()) &&
+          incoming().id == generationId &&
+          incoming().visitorId == visitorId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId);
+
+        allow update: if isValidDesignGeneration(incoming()) &&
+          isValidId(generationId) &&
+          existing().visitorId == visitorId &&
+          incoming().id == existing().id &&
+          incoming().visitorId == existing().visitorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'optionsSummary',
+              'optionCount',
+              'afterImagePreview',
+              'updatedAt'
+            ]) ||
+            (
+              isVerifiedUser() &&
+              (!('userId' in existing()) || existing().userId == null) &&
+              incoming().userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(generationId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /visitors/{visitorId}/generatedViews/{viewId}
+      // -----------------------------------------------------------------------
+      match /generatedViews/{viewId} {
+        allow get: if isValidId(viewId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow list: if isValidVisitorId(visitorId) &&
+          resource.data.visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow create: if isValidId(viewId) &&
+          isValidGeneratedView(incoming()) &&
+          incoming().id == viewId &&
+          incoming().visitorId == visitorId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId);
+
+        allow update: if isValidGeneratedView(incoming()) &&
+          isValidId(viewId) &&
+          existing().visitorId == visitorId &&
+          incoming().id == existing().id &&
+          incoming().visitorId == existing().visitorId &&
+          incoming().generationId == existing().generationId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'afterImagePreview',
+              'costItems',
+              'estimatedTotal',
+              'tokenDepositAmount',
+              'plants',
+              'decorItems',
+              'updatedAt'
+            ]) ||
+            (
+              isVerifiedUser() &&
+              (!('userId' in existing()) || existing().userId == null) &&
+              incoming().userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(viewId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /visitors/{visitorId}/selectedDesigns/{selectionId}
+      // -----------------------------------------------------------------------
+      match /selectedDesigns/{selectionId} {
+        allow get: if isValidId(selectionId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow list: if isValidVisitorId(visitorId) &&
+          resource.data.visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow create: if isValidId(selectionId) &&
+          isValidSelectedDesign(incoming()) &&
+          incoming().id == selectionId &&
+          incoming().visitorId == visitorId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId);
+
+        allow update: if isValidSelectedDesign(incoming()) &&
+          isValidId(selectionId) &&
+          existing().visitorId == visitorId &&
+          incoming().id == existing().id &&
+          incoming().visitorId == existing().visitorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'viewMode',
+              'afterImagePreview',
+              'estimatedTotal',
+              'tokenDepositAmount',
+              'excludedItems',
+              'costItems',
+              'plants',
+              'decorItems',
+              'updatedAt'
+            ]) ||
+            (
+              isVerifiedUser() &&
+              (!('userId' in existing()) || existing().userId == null) &&
+              incoming().userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(selectionId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /visitors/{visitorId}/savedDesigns/{designId}
+      // -----------------------------------------------------------------------
+      match /savedDesigns/{designId} {
+        allow get: if isValidId(designId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow list: if isValidVisitorId(visitorId) &&
+          resource.data.visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow create: if isValidId(designId) &&
+          isValidSavedDesign(incoming()) &&
+          incoming().id == designId &&
+          incoming().visitorId == visitorId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId);
+
+        allow update: if isValidSavedDesign(incoming()) &&
+          isValidId(designId) &&
+          existing().visitorId == visitorId &&
+          incoming().id == existing().id &&
+          incoming().visitorId == existing().visitorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'city',
+              'designPlan',
+              'estimatedTotal',
+              'updatedAt'
+            ]) ||
+            (
+              isVerifiedUser() &&
+              (!('userId' in existing()) || existing().userId == null) &&
+              incoming().userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(designId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /visitors/{visitorId}/workOrders/{orderId}
+      // -----------------------------------------------------------------------
+      match /workOrders/{orderId} {
+        allow get: if isValidId(orderId) &&
+          existing().visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow list: if isValidVisitorId(visitorId) &&
+          resource.data.visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow create: if isValidId(orderId) &&
+          isValidWorkOrder(incoming()) &&
+          incoming().orderId == orderId &&
+          incoming().visitorId == visitorId &&
+          incoming().status in ['Token Paid — Dispatched to Gardener', 'Site Visit Scheduled'] &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId);
+
+        allow update: if isValidWorkOrder(incoming()) &&
+          isValidId(orderId) &&
+          existing().visitorId == visitorId &&
+          incoming().orderId == existing().orderId &&
+          incoming().visitorId == existing().visitorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().status != 'Completed' &&
+          existing().status != 'Cancelled' &&
+          canAccessParentVisitor(visitorId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'preferredDate',
+              'preferredSlot',
+              'specialNotes',
+              'status',
+              'updatedAt'
+            ]) ||
+            (
+              isVerifiedUser() &&
+              (!('userId' in existing()) || existing().userId == null) &&
+              incoming().userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+    }
+  }
+}

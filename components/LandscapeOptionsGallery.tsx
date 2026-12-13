@@ -42,6 +42,11 @@ interface LandscapeOptionsGalleryProps {
   onSelectAndFinalize: (option: LandscapeOptionItem, city: string) => void;
   onOptionsUpdated?: (artifactId: string, options: LandscapeOptionItem[]) => void;
   onInspectOptionBeforeAfter?: (beforeAfter: BeforeAfterArtifact) => void;
+  onSelectOption?: (
+    artifactId: string,
+    option: LandscapeOptionItem,
+    viewMode: 'full' | 'compare'
+  ) => void;
 }
 
 interface ThumbnailState {
@@ -148,6 +153,7 @@ export function LandscapeOptionsGallery({
   onSelectAndFinalize,
   onOptionsUpdated,
   onInspectOptionBeforeAfter,
+  onSelectOption,
 }: LandscapeOptionsGalleryProps) {
   const [options, setOptions] = useState<LandscapeOptionItem[]>(
     artifact.options.slice(0, MAX_DESIGNS)
@@ -318,6 +324,7 @@ export function LandscapeOptionsGallery({
     setFocusedId(opt.id);
     setDetailTab('picture');
     setPictureMode('after');
+    onSelectOption?.(artifact.id, opt, 'full');
 
     if (opt.afterImageUrl && onInspectOptionBeforeAfter) {
       onInspectOptionBeforeAfter({
@@ -401,6 +408,14 @@ export function LandscapeOptionsGallery({
 
       setOptions(updated);
       onOptionsUpdated?.(artifact.id, updated);
+      const updatedTarget = updated.find((o) => o.id === option.id);
+      if (updatedTarget && focusedId === option.id && updatedTarget.afterImageUrl) {
+        onSelectOption?.(
+          artifact.id,
+          updatedTarget,
+          pictureMode === 'slider' ? 'compare' : 'full'
+        );
+      }
     } catch {
       const updated = options.map((o) =>
         o.id === option.id
@@ -425,6 +440,14 @@ export function LandscapeOptionsGallery({
     });
     setOptions(updated);
     onOptionsUpdated?.(artifact.id, updated);
+    const updatedOpt = updated.find((o) => o.id === optionId);
+    if (updatedOpt && focusedId === optionId) {
+      onSelectOption?.(
+        artifact.id,
+        updatedOpt,
+        pictureMode === 'slider' ? 'compare' : 'full'
+      );
+    }
   };
 
   const handleRestoreAllCostItems = (optionId: string) => {
@@ -437,6 +460,14 @@ export function LandscapeOptionsGallery({
     });
     setOptions(updated);
     onOptionsUpdated?.(artifact.id, updated);
+    const updatedOpt = updated.find((o) => o.id === optionId);
+    if (updatedOpt && focusedId === optionId) {
+      onSelectOption?.(
+        artifact.id,
+        updatedOpt,
+        pictureMode === 'slider' ? 'compare' : 'full'
+      );
+    }
   };
 
   const handleDownloadEnlarged = (opt: LandscapeOptionItem) => {
@@ -831,7 +862,10 @@ export function LandscapeOptionsGallery({
                     <div className="flex items-center gap-1 rounded-lg bg-[#FAF8F4] border border-[#E6E0D5] p-1">
                       <button
                         type="button"
-                        onClick={() => setPictureMode('after')}
+                        onClick={() => {
+                          setPictureMode('after');
+                          onSelectOption?.(artifact.id, focusedOption, 'full');
+                        }}
                         className={`rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                           pictureMode === 'after'
                             ? 'bg-[#1B3B2B] text-white'
@@ -843,7 +877,10 @@ export function LandscapeOptionsGallery({
                       {focusedBeforeAfter && (
                         <button
                           type="button"
-                          onClick={() => setPictureMode('slider')}
+                          onClick={() => {
+                            setPictureMode('slider');
+                            onSelectOption?.(artifact.id, focusedOption, 'compare');
+                          }}
                           className={`inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                             pictureMode === 'slider'
                               ? 'bg-[#1B3B2B] text-white'

@@ -38,6 +38,10 @@ import type {
   BeforeAfterArtifact,
   DesignPlanArtifact,
   DispatchedWorkOrder,
+  PersistedGeneratedView,
+  PersistedGenerationRecord,
+  PersistedSelectedDesign,
+  PersistedUploadedPhoto,
   SavedDesignSnapshot,
 } from '@/lib/types';
 
@@ -80,6 +84,10 @@ interface StudioWorkspacePanelProps {
   latestDesignPlan: DesignPlanArtifact | null;
   savedDesigns: SavedDesignSnapshot[];
   workOrders: DispatchedWorkOrder[];
+  generationHistory?: PersistedGenerationRecord[];
+  uploadedPhotos?: PersistedUploadedPhoto[];
+  selectedDesigns?: PersistedSelectedDesign[];
+  generatedViews?: PersistedGeneratedView[];
   activeTab: StudioPanelTab;
   onTabChange: (tab: StudioPanelTab) => void;
   onSelectSample: (sample: SampleSpaceOption) => void;
@@ -90,6 +98,12 @@ interface StudioWorkspacePanelProps {
   onSaveCurrentDesign: () => void;
   onLoadSavedDesign: (snapshot: SavedDesignSnapshot) => void;
   onDeleteSavedDesign: (id: string) => void;
+  onRestoreGeneration?: (record: PersistedGenerationRecord) => void;
+  onReuseUploadedPhoto?: (photo: PersistedUploadedPhoto) => void;
+  onDeleteUploadedPhoto?: (id: string) => void;
+  onRestoreSelectedDesign?: (design: PersistedSelectedDesign) => void;
+  onBookSelectedDesign?: (design: PersistedSelectedDesign) => void;
+  onDeleteSelectedDesign?: (id: string) => void;
   onInspectWorkOrder: (order: DispatchedWorkOrder) => void;
   onQuickPrompt: (prompt: string) => void;
   isSending?: boolean;
@@ -713,6 +727,10 @@ export function StudioWorkspacePanel({
   latestDesignPlan,
   savedDesigns,
   workOrders,
+  generationHistory = [],
+  uploadedPhotos = [],
+  selectedDesigns = [],
+  generatedViews = [],
   activeTab,
   onTabChange,
   onSelectSample,
@@ -723,6 +741,12 @@ export function StudioWorkspacePanel({
   onSaveCurrentDesign,
   onLoadSavedDesign,
   onDeleteSavedDesign,
+  onRestoreGeneration,
+  onReuseUploadedPhoto,
+  onDeleteUploadedPhoto,
+  onRestoreSelectedDesign,
+  onBookSelectedDesign,
+  onDeleteSelectedDesign,
   onInspectWorkOrder,
   onQuickPrompt,
   isSending = false,
@@ -1062,74 +1086,289 @@ export function StudioWorkspacePanel({
             )}
           </div>
         ) : (
-          /* Saved Designs Shelf */
-          <div className="space-y-3">
-            {savedDesigns.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-[#D6D0C4] bg-white p-6 text-center space-y-1.5">
-                <Bookmark className="h-5 w-5 text-[#6B746C] mx-auto" />
-                <p className="text-sm font-medium text-[#181C18]">
-                  No saved designs yet
-                </p>
-                <p className="text-xs text-[#6B746C]">
-                  Save any generated balcony render or localized budget plan to
-                  compare options later.
-                </p>
-              </div>
-            ) : (
-              savedDesigns.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-2xl border border-[#E4DFD4] bg-white overflow-hidden"
-                >
-                  {item.beforeAfter?.afterImageUrl && (
-                    <img
-                      src={item.beforeAfter.afterImageUrl}
-                      alt={item.title}
-                      className="aspect-[16/9] w-full object-cover border-b border-[#EFECE4]"
-                    />
-                  )}
-                  <div className="p-3.5 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-semibold text-[#181C18]">
-                          {item.title}
-                        </p>
-                        <p className="text-[11px] text-[#6B746C]">
-                          {item.city || 'Custom Site'} ·{' '}
-                          {new Date(item.savedAt).toLocaleDateString()}
-                        </p>
+          /* Saved Designs, Selected Views, Uploaded Photos & Recent Generations */
+          <div className="space-y-4">
+            {/* Saved Designs */}
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
+                Saved Designs ({savedDesigns.length})
+              </h3>
+              {savedDesigns.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#D6D0C4] bg-white p-5 text-center space-y-1.5">
+                  <Bookmark className="h-5 w-5 text-[#6B746C] mx-auto" />
+                  <p className="text-sm font-medium text-[#181C18]">
+                    No saved designs yet
+                  </p>
+                  <p className="text-xs text-[#6B746C]">
+                    Save any generated balcony render or localized budget plan
+                    to compare options later.
+                  </p>
+                </div>
+              ) : (
+                savedDesigns.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-2xl border border-[#E4DFD4] bg-white overflow-hidden"
+                  >
+                    {item.beforeAfter?.afterImageUrl && (
+                      <img
+                        src={item.beforeAfter.afterImageUrl}
+                        alt={item.title}
+                        className="aspect-[16/9] w-full object-cover border-b border-[#EFECE4]"
+                      />
+                    )}
+                    <div className="p-3.5 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#181C18] truncate">
+                            {item.title}
+                          </p>
+                          <p className="text-[11px] text-[#6B746C]">
+                            {item.city || 'Custom Site'} ·{' '}
+                            {new Date(item.savedAt).toLocaleDateString()}
+                          </p>
+                        </div>
+                        {(item.designPlan || item.selectedOption) && (
+                          <span className="font-mono-tabular text-xs font-semibold text-[#1B3B2B] shrink-0">
+                            {item.designPlan?.currencySymbol ||
+                              item.selectedOption?.currencySymbol ||
+                              '₹'}
+                            {(
+                              item.designPlan?.estimatedTotal ??
+                              item.selectedOption?.estimatedTotal ??
+                              0
+                            ).toLocaleString()}
+                          </span>
+                        )}
                       </div>
-                      {item.designPlan && (
-                        <span className="font-mono-tabular text-xs font-semibold text-[#1B3B2B]">
-                          {item.designPlan.currencySymbol}
-                          {item.designPlan.estimatedTotal.toLocaleString()}
-                        </span>
-                      )}
-                    </div>
 
-                    <div className="flex items-center gap-2 pt-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="subtle"
-                        className="flex-1"
-                        onClick={() => onLoadSavedDesign(item)}
-                      >
-                        Restore to Canvas
-                      </Button>
-                      <Button
-                        type="button"
-                        size="iconSm"
-                        variant="ghost"
-                        onClick={() => onDeleteSavedDesign(item.id)}
-                        aria-label="Delete saved design"
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-[#8C4532]" />
-                      </Button>
+                      <div className="flex items-center gap-2 pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="subtle"
+                          className="flex-1"
+                          onClick={() => onLoadSavedDesign(item)}
+                        >
+                          Restore to Canvas
+                        </Button>
+                        <Button
+                          type="button"
+                          size="iconSm"
+                          variant="ghost"
+                          onClick={() => onDeleteSavedDesign(item.id)}
+                          aria-label="Delete saved design"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-[#8C4532]" />
+                        </Button>
+                      </div>
                     </div>
                   </div>
+                ))
+              )}
+            </div>
+
+            {/* User-Selected Designs & Views */}
+            {selectedDesigns.length > 0 && (
+              <div className="pt-3 space-y-2.5 border-t border-[#E8E3D9]">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
+                  Selected Designs ({selectedDesigns.length})
+                </h3>
+                {selectedDesigns.map((sel) => (
+                  <div
+                    key={sel.id}
+                    className="rounded-2xl border border-[#E4DFD4] bg-white overflow-hidden"
+                  >
+                    {(sel.afterImagePreview || sel.beforeImagePreview) && (
+                      <img
+                        src={sel.afterImagePreview || sel.beforeImagePreview}
+                        alt={sel.title}
+                        className="aspect-[16/9] w-full object-cover border-b border-[#EFECE4]"
+                      />
+                    )}
+                    <div className="p-3.5 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#181C18] truncate">
+                            {sel.title}
+                          </p>
+                          <p className="text-[11px] text-[#6B746C]">
+                            Layout 0{sel.optionNumber} ·{' '}
+                            {sel.viewMode === 'compare'
+                              ? 'Before / After View'
+                              : 'Full Design View'}
+                            {sel.excludedItems.length > 0
+                              ? ` · ${sel.excludedItems.length} removed`
+                              : ''}
+                          </p>
+                        </div>
+                        {sel.estimatedTotal > 0 && (
+                          <span className="font-mono-tabular text-xs font-semibold text-[#1B3B2B] shrink-0">
+                            {sel.currencySymbol}
+                            {sel.estimatedTotal.toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        {onRestoreSelectedDesign && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="subtle"
+                            className="flex-1 text-xs"
+                            onClick={() => onRestoreSelectedDesign(sel)}
+                          >
+                            Open Design
+                          </Button>
+                        )}
+                        {onBookSelectedDesign && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="text-xs"
+                            onClick={() => onBookSelectedDesign(sel)}
+                          >
+                            Book
+                          </Button>
+                        )}
+                        {onDeleteSelectedDesign && (
+                          <Button
+                            type="button"
+                            size="iconSm"
+                            variant="ghost"
+                            onClick={() => onDeleteSelectedDesign(sel.id)}
+                            aria-label="Remove selected design"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-[#8C4532]" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Uploaded Space Photos */}
+            {uploadedPhotos.length > 0 && (
+              <div className="pt-3 space-y-2.5 border-t border-[#E8E3D9]">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
+                  Uploaded Photos ({uploadedPhotos.length})
+                </h3>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {uploadedPhotos.map((photo) => (
+                    <div
+                      key={photo.id}
+                      className="rounded-xl border border-[#E4DFD4] bg-white overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onReuseUploadedPhoto?.(photo)}
+                        className="block w-full text-left cursor-pointer group"
+                      >
+                        <div className="aspect-[4/3] w-full overflow-hidden bg-[#EAE5DC]">
+                          <img
+                            src={photo.imagePreview}
+                            alt={photo.fileName}
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                          />
+                        </div>
+                        <div className="px-2.5 py-2">
+                          <p className="text-[11px] font-medium text-[#181C18] truncate">
+                            {photo.fileName}
+                          </p>
+                          <p className="text-[10px] text-[#6B746C] truncate">
+                            {photo.city || 'Custom Site'}
+                          </p>
+                        </div>
+                      </button>
+                      {onDeleteUploadedPhoto && (
+                        <div className="flex items-center justify-between border-t border-[#F0ECE4] px-2.5 py-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onReuseUploadedPhoto?.(photo)}
+                            className="text-[10px] font-semibold text-[#1B3B2B] hover:underline cursor-pointer"
+                          >
+                            Use Photo
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteUploadedPhoto(photo.id)}
+                            aria-label="Delete uploaded photo"
+                            className="text-[#8C4532] hover:opacity-75 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
-              ))
+              </div>
+            )}
+
+            {/* Persisted Recent Generations History */}
+            {generationHistory.length > 0 && (
+              <div className="pt-3 space-y-2.5 border-t border-[#E8E3D9]">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
+                  Generated Sessions ({generationHistory.length})
+                </h3>
+                {generationHistory.map((gen) => {
+                  const matchingViewsCount = generatedViews.filter(
+                    (v) => v.generationId === gen.id
+                  ).length;
+                  return (
+                    <div
+                      key={gen.id}
+                      className="rounded-2xl border border-[#E4DFD4] bg-white overflow-hidden"
+                    >
+                      {(gen.afterImagePreview || gen.beforeImagePreview) && (
+                        <img
+                          src={gen.afterImagePreview || gen.beforeImagePreview}
+                          alt={gen.title}
+                          className="aspect-[16/9] w-full object-cover border-b border-[#EFECE4]"
+                        />
+                      )}
+                      <div className="p-3.5 space-y-2">
+                        <div>
+                          <p className="text-sm font-semibold text-[#181C18] line-clamp-1">
+                            {gen.title}
+                          </p>
+                          <p className="text-[11px] text-[#6B746C]">
+                            {gen.city || 'Custom Site'} ·{' '}
+                            {new Date(gen.createdAtMs).toLocaleDateString()}
+                            {matchingViewsCount > 0
+                              ? ` · ${matchingViewsCount} saved views`
+                              : gen.optionCount > 0
+                                ? ` · ${gen.optionCount} options`
+                                : ''}
+                          </p>
+                        </div>
+                        {gen.prompt && (
+                          <p className="text-[11px] text-[#4E574F] line-clamp-2">
+                            “{gen.prompt}”
+                          </p>
+                        )}
+                        {onRestoreGeneration && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="subtle"
+                            className="w-full text-xs"
+                            onClick={() => onRestoreGeneration(gen)}
+                          >
+                            {matchingViewsCount > 0
+                              ? `Open ${matchingViewsCount} Generated Views`
+                              : 'Reuse Prompt & Space'}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         )}
