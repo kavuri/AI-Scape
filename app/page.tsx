@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
   ImagePlus,
@@ -22,6 +23,7 @@ import { BeforeAfterSlider } from '@/components/BeforeAfterSlider';
 import { CostBreakdownTable } from '@/components/CostBreakdownTable';
 import { LandscapeOptionsGallery } from '@/components/LandscapeOptionsGallery';
 import { FinalizeOrderModal } from '@/components/FinalizeOrderModal';
+import { CameraCaptureModal } from '@/components/CameraCaptureModal';
 import {
   StudioWorkspacePanel,
   type SampleSpaceOption,
@@ -208,6 +210,10 @@ export default function AiScapePage() {
   const [activeImageDataUrl, setActiveImageDataUrl] = useState<string | null>(null);
   const [pendingUploadDataUrl, setPendingUploadDataUrl] = useState<string | null>(null);
   const [selectedSampleId, setSelectedSampleId] = useState<string | null>(null);
+  const [activeImageSource, setActiveImageSource] = useState<
+    'upload' | 'camera' | 'sample' | null
+  >(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [centerDragOver, setCenterDragOver] = useState(false);
   const [activeCity, setActiveCity] = useState('Bengaluru, India');
   const [activeCoordinates, setActiveCoordinates] = useState<{
@@ -625,6 +631,7 @@ export default function AiScapePage() {
       if (!file.type.startsWith('image/')) return;
       const dataUrl = await fileToDataUrl(file);
       setSelectedSampleId(null);
+      setActiveImageSource('upload');
       setActiveImageDataUrl(dataUrl);
       setPendingUploadDataUrl(dataUrl);
 
@@ -650,11 +657,43 @@ export default function AiScapePage() {
     [activeCity, activeLightCondition]
   );
 
+  const handleCameraCapture = useCallback(
+    (dataUrl: string) => {
+      setCameraOpen(false);
+      setSelectedSampleId(null);
+      setActiveImageSource('camera');
+      setActiveImageDataUrl(dataUrl);
+      setPendingUploadDataUrl(dataUrl);
+
+      const currentVisitorId = visitorIdRef.current;
+      if (currentVisitorId) {
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+        void saveUploadedPhotoToDb(currentVisitorId, {
+          source: 'upload',
+          fileName: `camera-space-${stamp}.jpg`,
+          mimeType: 'image/jpeg',
+          city: activeCity,
+          lightCondition: activeLightCondition,
+          imageDataUrl: dataUrl,
+        })
+          .then((savedPhoto) => {
+            if (savedPhoto) {
+              activeUploadedPhotoIdRef.current = savedPhoto.id;
+              setUploadedPhotos((prev) => [savedPhoto, ...prev].slice(0, 16));
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [activeCity, activeLightCondition]
+  );
+
   const handleLoadSample = useCallback(
     async (sample: SampleSpaceOption) => {
       try {
         const dataUrl = await urlToDataUrl(sample.imagePath);
         setSelectedSampleId(sample.id);
+        setActiveImageSource('sample');
         setActiveImageDataUrl(dataUrl);
         setPendingUploadDataUrl(dataUrl);
         setInputValue(sample.defaultPrompt);
@@ -1300,6 +1339,13 @@ export default function AiScapePage() {
     (photo: PersistedUploadedPhoto) => {
       activeUploadedPhotoIdRef.current = photo.id;
       setSelectedSampleId(null);
+      setActiveImageSource(
+        photo.source === 'sample'
+          ? 'sample'
+          : photo.fileName?.startsWith('camera-space-')
+            ? 'camera'
+            : 'upload'
+      );
       setActiveImageDataUrl(photo.imagePreview);
       setPendingUploadDataUrl(photo.imagePreview);
       if (photo.city) setActiveCity(photo.city);
@@ -1556,14 +1602,14 @@ export default function AiScapePage() {
                       Compare 9 pictorial layout options on your space.
                     </h1>
                     <p className="max-w-2xl text-sm leading-relaxed text-[#525B53]">
-                      Upload a photo of your place in the center below, or
-                      select one of the sample spaces on the side panel to begin
-                      landscaping.
+                      Take a photo with your camera or upload a picture below,
+                      or select one of the sample spaces on the side panel to
+                      begin landscaping.
                     </p>
                   </div>
 
                   {activeImageDataUrl ? (
-                    /* Selected or Uploaded Space Photo Ready in Center */
+                    /* Selected, Captured, or Uploaded Space Photo Ready in Center */
                     <section className="overflow-hidden rounded-2xl border border-[#DFD9CC] bg-white shadow-2xs">
                       <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#ECE7DD]">
                         <img
@@ -1571,12 +1617,26 @@ export default function AiScapePage() {
                           alt={
                             selectedSample
                               ? selectedSample.label
-                              : 'Place photo ready for landscaping'
+                              : activeImageSource === 'camera'
+                                ? 'Captured space photo ready for landscaping'
+                                : 'Place photo ready for landscaping'
                           }
                           referrerPolicy="no-referrer"
                           className="h-full w-full object-cover"
                         />
-                        <div className="absolute right-3 top-3 flex items-center gap-2">
+                        <div className="absolute right-3 top-3 flex flex-wrap items-center justify-end gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="subtle"
+                            onClick={() => setCameraOpen(true)}
+                            className="bg-white/92 text-[#181C18] shadow-xs hover:bg-white whitespace-nowrap"
+                          >
+                            <Camera className="h-3.5 w-3.5" />
+                            {activeImageSource === 'camera'
+                              ? 'Retake Photo'
+                              : 'Take Photo'}
+                          </Button>
                           <Button
                             type="button"
                             size="sm"
@@ -1584,6 +1644,7 @@ export default function AiScapePage() {
                             onClick={() => fileInputRef.current?.click()}
                             className="bg-white/92 text-[#181C18] shadow-xs hover:bg-white whitespace-nowrap"
                           >
+                            <ImagePlus className="h-3.5 w-3.5" />
                             Change Photo
                           </Button>
                           <Button
@@ -1594,6 +1655,8 @@ export default function AiScapePage() {
                               setActiveImageDataUrl(null);
                               setPendingUploadDataUrl(null);
                               setSelectedSampleId(null);
+                              setActiveImageSource(null);
+                              activeUploadedPhotoIdRef.current = null;
                             }}
                             className="bg-white/92 text-[#181C18] shadow-xs hover:bg-white whitespace-nowrap"
                           >
@@ -1608,7 +1671,9 @@ export default function AiScapePage() {
                           <p className="text-sm font-semibold text-[#181C18]">
                             {selectedSample
                               ? `${selectedSample.label} (Sample)`
-                              : 'Uploaded Space Photo'}
+                              : activeImageSource === 'camera'
+                                ? 'Captured Space Photo'
+                                : 'Uploaded Space Photo'}
                           </p>
                           <p className="text-xs text-[#5B635C]">
                             {activeCity} · {activeLightCondition} · Ready to
@@ -1637,17 +1702,8 @@ export default function AiScapePage() {
                       </div>
                     </section>
                   ) : (
-                    /* Clean Empty Center Drop & Upload Canvas */
+                    /* Clean Empty Center Camera Capture & Photo Upload Canvas */
                     <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => fileInputRef.current?.click()}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          fileInputRef.current?.click();
-                        }
-                      }}
                       onDragOver={(e) => {
                         e.preventDefault();
                         if (!centerDragOver) setCenterDragOver(true);
@@ -1664,36 +1720,44 @@ export default function AiScapePage() {
                         const file = e.dataTransfer.files?.[0];
                         if (file) await handleFileSelection(file);
                       }}
-                      className={`flex min-h-[320px] sm:min-h-[370px] flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-colors cursor-pointer ${
+                      className={`flex min-h-[320px] sm:min-h-[370px] flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${
                         centerDragOver
                           ? 'border-[#1B3B2B] bg-[#EEF3EF]'
                           : 'border-[#CFC9BC] bg-white hover:border-[#1B3B2B] hover:bg-[#FAFBF9]'
                       }`}
                     >
                       <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#EEF2EE] text-[#1B3B2B]">
-                        <ImagePlus className="h-7 w-7" />
+                        <Camera className="h-7 w-7" />
                       </div>
                       <h2 className="font-display text-xl sm:text-2xl font-medium text-[#181C18]">
-                        Upload a picture of a place for landscaping
+                        Take or upload a photo of your space
                       </h2>
                       <p className="mt-2 max-w-md text-xs sm:text-sm leading-relaxed text-[#5B635C]">
-                        Click here or drop a photo of your balcony, courtyard,
-                        patio, or indoor corner—or choose a sample space from the
-                        side panel.
+                        Snap a live photo of your balcony, courtyard, patio, or
+                        indoor corner—or upload/drop an image from your device.
                       </p>
-                      <Button
-                        type="button"
-                        size="md"
-                        variant="primary"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          fileInputRef.current?.click();
-                        }}
-                        className="mt-6 whitespace-nowrap"
-                      >
-                        <ImagePlus className="h-4 w-4" />
-                        Choose Space Photo
-                      </Button>
+                      <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                        <Button
+                          type="button"
+                          size="md"
+                          variant="primary"
+                          onClick={() => setCameraOpen(true)}
+                          className="min-h-[44px] whitespace-nowrap"
+                        >
+                          <Camera className="h-4 w-4" />
+                          Take Photo
+                        </Button>
+                        <Button
+                          type="button"
+                          size="md"
+                          variant="outline"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="min-h-[44px] whitespace-nowrap"
+                        >
+                          <ImagePlus className="h-4 w-4" />
+                          Upload Photo
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1856,7 +1920,9 @@ export default function AiScapePage() {
                   />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-medium text-[#181C18]">
-                      Space photo attached
+                      {activeImageSource === 'camera'
+                        ? 'Captured space photo attached'
+                        : 'Space photo attached'}
                     </p>
                     <p className="text-[11px] text-[#6B746C] truncate">
                       Generate all 9 pictorial layout options at once, or add
@@ -2066,6 +2132,7 @@ export default function AiScapePage() {
               setActiveImageDataUrl(null);
               setPendingUploadDataUrl(null);
               setSelectedSampleId(null);
+              setActiveImageSource(null);
               activeUploadedPhotoIdRef.current = null;
             }}
             isCurrentDesignSaved={isCurrentDesignSaved}
@@ -2129,6 +2196,7 @@ export default function AiScapePage() {
                 setActiveImageDataUrl(null);
                 setPendingUploadDataUrl(null);
                 setSelectedSampleId(null);
+                setActiveImageSource(null);
                 activeUploadedPhotoIdRef.current = null;
               }}
               isCurrentDesignSaved={isCurrentDesignSaved}
@@ -2167,6 +2235,14 @@ export default function AiScapePage() {
             setViewingWorkOrder(null);
           }}
           onOrderDispatched={handleOrderDispatched}
+        />
+      )}
+
+      {/* In-App Live Camera Capture Modal */}
+      {cameraOpen && (
+        <CameraCaptureModal
+          onCapture={handleCameraCapture}
+          onClose={() => setCameraOpen(false)}
         />
       )}
     </div>
