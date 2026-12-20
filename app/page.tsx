@@ -30,7 +30,14 @@ import { PhoneLoginModal } from '@/components/PhoneLoginModal';
 import { AccountDrawerModal } from '@/components/AccountDrawerModal';
 import { CustomerEmailNudge } from '@/components/CustomerEmailNudge';
 import { WhatsAppHubModal } from '@/components/WhatsAppHubModal';
+import { DesignPassModal } from '@/components/DesignPassModal';
+import { CustomerFeedbackModal } from '@/components/CustomerFeedbackModal';
 import OwnerConsole from '@/components/OwnerConsole';
+import {
+  CUSTOMER_GUIDED_EXAMPLES,
+  CUSTOMER_KEYWORDS,
+  PRICING_POLICY,
+} from '@/lib/pricingPolicy';
 import {
   StudioWorkspacePanel,
   type SampleSpaceOption,
@@ -60,6 +67,8 @@ import type {
   BeforeAfterArtifact,
   ChatArtifact,
   ChatMessage,
+  CustomerDesignPassView,
+  DeploymentStage,
   DesignPlanArtifact,
   DevTestAccountPreview,
   DispatchedWorkOrder,
@@ -69,6 +78,7 @@ import type {
   PersistedGenerationRecord,
   PersistedSelectedDesign,
   PersistedUploadedPhoto,
+  PublicMarketingOffer,
   SavedDesignSnapshot,
   ToolExecutionTrace,
   WhatsAppMessageRecord,
@@ -274,6 +284,7 @@ export default function AiScapePage() {
 
   // Phone-OTP authentication, personas & WhatsApp communication state
   const [authUser, setAuthUser] = useState<AuthenticatedUser | null>(null);
+  const [deployment, setDeployment] = useState<DeploymentStage>('dev');
   const [authMode, setAuthMode] = useState<'development' | 'production'>('development');
   const [smsProvider, setSmsProvider] = useState<string>('dev');
   const [devTestOtpHint, setDevTestOtpHint] = useState<string | undefined>(undefined);
@@ -283,6 +294,12 @@ export default function AiScapePage() {
   const [whatsAppHubOpen, setWhatsAppHubOpen] = useState(false);
   const [emailNudgeDismissed, setEmailNudgeDismissed] = useState(false);
   const [ownerPreviewCustomerStudio, setOwnerPreviewCustomerStudio] = useState(false);
+
+  // Customer refundable Design Pass, modification tracker & post-work feedback state
+  const [designPasses, setDesignPasses] = useState<CustomerDesignPassView[]>([]);
+  const [designPassModalMode, setDesignPassModalMode] = useState<'unlock' | 'upgrade_mods' | null>(null);
+  const [feedbackOrder, setFeedbackOrder] = useState<DispatchedWorkOrder | null>(null);
+  const [publicOffers, setPublicOffers] = useState<PublicMarketingOffer[]>([]);
 
   // Press-and-hold voice dictation state
   const [dictationState, setDictationState] = useState<
@@ -313,6 +330,7 @@ export default function AiScapePage() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data: AuthStateResponse | null) => {
         if (!active || !data) return;
+        setDeployment(data.deployment || 'dev');
         setAuthMode(data.mode);
         setSmsProvider(data.smsProvider);
         setDevTestOtpHint(data.devTestOtpHint);
@@ -324,6 +342,31 @@ export default function AiScapePage() {
       active = false;
     };
   }, []);
+
+  // Load customer refundable Design Passes linked to uploaded/captured photos
+  useEffect(() => {
+    const query = visitorId ? `?visitorId=${encodeURIComponent(visitorId)}` : '';
+    fetch(`/api/customer/design-pass${query}`, { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { passes?: CustomerDesignPassView[] } | null) => {
+        if (data && Array.isArray(data.passes)) {
+          setDesignPasses(data.passes);
+        }
+      })
+      .catch(() => {});
+  }, [visitorId, authUser?.id]);
+
+  // Load owner-enabled active marketing offers (e.g., First 200 Free Designs, Launch Offers)
+  useEffect(() => {
+    fetch('/api/customer/offers')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { offers?: PublicMarketingOffer[] } | null) => {
+        if (data && Array.isArray(data.offers)) {
+          setPublicOffers(data.offers);
+        }
+      })
+      .catch(() => {});
+  }, [designPassModalMode]);
 
   // Sync authenticated persona profile snapshot into visitor's Firestore path
   useEffect(() => {
@@ -803,6 +846,47 @@ export default function AiScapePage() {
 
       if ((!text && !imageForTurn) || isSending) return;
 
+      // Track AI modification usage against active Design Pass when modifying an option
+      if (text.startsWith('Modify Option ')) {
+        const pKey =
+          activeUploadedPhotoIdRef.current ||
+          selectedSampleId ||
+          (activeImageDataUrl ? activeImageDataUrl.slice(-48) : 'photo_current');
+        const activePass = designPasses.find(
+          (p) => p.photoKey === pKey && p.status === 'active'
+        );
+        if (activePass) {
+          try {
+            const modRes = await fetch('/api/customer/design-pass', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'consume_modification',
+                visitorId,
+                passId: activePass.passId,
+              }),
+            });
+            const modPayload = (await modRes.json().catch(() => ({}))) as {
+              pass?: CustomerDesignPassView;
+              needsUpgrade?: boolean;
+            };
+            if (modPayload.pass) {
+              setDesignPasses((prev) =>
+                prev.map((p) =>
+                  p.passId === modPayload.pass!.passId ? modPayload.pass! : p
+                )
+              );
+            }
+            if (modRes.status === 402 || modPayload.needsUpgrade) {
+              setDesignPassModalMode('upgrade_mods');
+              return;
+            }
+          } catch {
+            // Non-blocking fallback so user isn't stuck on transient network error
+          }
+        }
+      }
+
       const userMessage: ChatMessage = {
         id: `user-${Date.now()}`,
         role: 'user',
@@ -995,6 +1079,9 @@ export default function AiScapePage() {
       messages,
       activeCity,
       activeLightCondition,
+      designPasses,
+      selectedSampleId,
+      visitorId,
     ]
   );
 
@@ -1137,18 +1224,12 @@ export default function AiScapePage() {
       setAuthUser(user);
       setLoginModalOpen(false);
       setEmailNudgeDismissed(false);
-      if (visitorIdRef.current) {
-        void saveAccountProfileToDb(visitorIdRef.current, user).catch(() => {});
-      }
     },
     []
   );
 
   const handleUserUpdated = useCallback((updated: AuthenticatedUser) => {
     setAuthUser(updated);
-    if (visitorIdRef.current) {
-      void saveAccountProfileToDb(visitorIdRef.current, updated).catch(() => {});
-    }
   }, []);
 
   const handleLogout = useCallback(async () => {
@@ -1628,6 +1709,7 @@ export default function AiScapePage() {
 
         {loginModalOpen && (
           <PhoneLoginModal
+            deployment={deployment}
             mode={authMode}
             smsProvider={smsProvider}
             devTestOtpHint={devTestOtpHint}
@@ -1640,6 +1722,7 @@ export default function AiScapePage() {
         {accountDrawerOpen && (
           <AccountDrawerModal
             user={authUser}
+            deployment={deployment}
             authMode={authMode}
             onClose={() => setAccountDrawerOpen(false)}
             onUserUpdated={handleUserUpdated}
@@ -1933,39 +2016,117 @@ export default function AiScapePage() {
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#ECE7DD] bg-[#FAF8F4] px-5 py-4">
-                        <div className="min-w-0 space-y-0.5">
-                          <p className="text-sm font-semibold text-[#181C18]">
-                            {selectedSample
-                              ? `${selectedSample.label} (Sample)`
-                              : activeImageSource === 'camera'
-                                ? 'Captured Space Photo'
-                                : 'Uploaded Space Photo'}
-                          </p>
-                          <p className="text-xs text-[#5B635C]">
-                            {activeCity} · {activeLightCondition} · Ready to
-                            generate 9 layout designs
-                          </p>
+                      <div className="space-y-3 border-t border-[#ECE7DD] bg-[#FAF8F4] px-5 py-4">
+                        <div className="flex flex-wrap items-center justify-between gap-4">
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-sm font-semibold text-[#181C18]">
+                              {selectedSample
+                                ? `${selectedSample.label} (Sample)`
+                                : activeImageSource === 'camera'
+                                  ? 'Captured Space Photo'
+                                  : 'Uploaded Space Photo'}
+                            </p>
+                            <p className="text-xs text-[#5B635C]">
+                              {activeCity} · {activeLightCondition} ·{' '}
+                              {(() => {
+                                const pKey = activeUploadedPhotoIdRef.current || selectedSampleId || (activeImageDataUrl ? activeImageDataUrl.slice(-48) : 'photo_current');
+                                const pass = designPasses.find((p) => p.photoKey === pKey && p.status === 'active');
+                                const freeOffer = publicOffers.find((o) => o.waiveDesignPassFee && o.remainingRedemptions > 0);
+                                if (!pass) {
+                                  if (freeOffer) {
+                                    return `${freeOffer.badgeLabel || 'Free Design Offer'} · ${freeOffer.remainingRedemptions}/${freeOffer.maxTotalRedemptions} left (${PRICING_POLICY.freeModificationsPerPhoto} free AI edits)`;
+                                  }
+                                  return `₹${PRICING_POLICY.designPassFeeInr} Design Pass (100% refunded on booking · ${PRICING_POLICY.freeModificationsPerPhoto} free AI edits)`;
+                                }
+                                if (pass.unlimitedModifications) {
+                                  return `Design Pass active · Unlimited AI edits · ${pass.feePaid > 0 ? `₹${pass.feePaid} refundable` : 'Free offer'}`;
+                                }
+                                const rem = Math.max(0, pass.freeModificationsLimit + pass.extraModificationsPurchased - pass.modificationsUsed);
+                                return `Design Pass active · ${rem} AI edit${rem === 1 ? '' : 's'} left · ${pass.feePaid > 0 ? `₹${pass.feePaid} refundable` : 'Free offer'}`;
+                              })()}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {(() => {
+                              const pKey = activeUploadedPhotoIdRef.current || selectedSampleId || (activeImageDataUrl ? activeImageDataUrl.slice(-48) : 'photo_current');
+                              const pass = designPasses.find((p) => p.photoKey === pKey && p.status === 'active');
+                              const freeOffer = publicOffers.find((o) => o.waiveDesignPassFee && o.remainingRedemptions > 0);
+                              if (!pass) {
+                                return (
+                                  <Button
+                                    type="button"
+                                    size="md"
+                                    variant="outline"
+                                    onClick={() => setDesignPassModalMode('unlock')}
+                                    className="whitespace-nowrap shrink-0"
+                                  >
+                                    {freeOffer
+                                      ? `Claim Free Design (${freeOffer.remainingRedemptions} left)`
+                                      : `Unlock ₹${PRICING_POLICY.designPassFeeInr} Design Pass`}
+                                  </Button>
+                                );
+                              }
+                              return null;
+                            })()}
+                            <Button
+                              type="button"
+                              size="md"
+                              variant="primary"
+                              disabled={isSending}
+                              onClick={() =>
+                                void sendMessage(
+                                  inputValue.trim() ||
+                                    selectedSample?.defaultPrompt ||
+                                    `Show me 9 distinct pictorial landscaping layout options at once for this photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor materials, and itemized scaping costs.`,
+                                  activeImageDataUrl
+                                )
+                              }
+                              className="whitespace-nowrap shrink-0"
+                            >
+                              <Sparkles className="h-4 w-4" />
+                              Start Landscaping · Generate 9 Options
+                            </Button>
+                          </div>
                         </div>
 
-                        <Button
-                          type="button"
-                          size="md"
-                          variant="primary"
-                          disabled={isSending}
-                          onClick={() =>
-                            void sendMessage(
-                              inputValue.trim() ||
-                                selectedSample?.defaultPrompt ||
-                                `Show me 9 distinct pictorial landscaping layout options at once for this photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor materials, and itemized scaping costs.`,
-                              activeImageDataUrl
-                            )
-                          }
-                          className="whitespace-nowrap shrink-0"
-                        >
-                          <Sparkles className="h-4 w-4" />
-                          Start Landscaping · Generate 9 Options
-                        </Button>
+                        {/* Guided Keywords & Example Specs */}
+                        <div className="space-y-2 border-t border-[#E8E3D9] pt-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-medium text-[#6B746C] mr-1">
+                              Add keywords:
+                            </span>
+                            {CUSTOMER_KEYWORDS.slice(0, 8).map((kw) => (
+                              <button
+                                key={kw}
+                                type="button"
+                                onClick={() =>
+                                  setInputValue((prev) =>
+                                    prev.trim() ? `${prev.trim()}, ${kw}` : kw
+                                  )
+                                }
+                                className="rounded-md border border-[#DCD6C8] bg-white px-2 py-0.5 text-[11px] text-[#3C3933] hover:border-[#1B3B2B] hover:text-[#1B3B2B] cursor-pointer"
+                              >
+                                + {kw}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-medium text-[#6B746C]">
+                              Examples:
+                            </span>
+                            {CUSTOMER_GUIDED_EXAMPLES.slice(0, 3).map((ex) => (
+                              <button
+                                key={ex.label}
+                                type="button"
+                                onClick={() => setInputValue(ex.prompt)}
+                                className="text-[11px] font-medium text-[#1B3B2B] underline-offset-2 hover:underline cursor-pointer"
+                              >
+                                {ex.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       </div>
                     </section>
                   ) : (
@@ -2109,6 +2270,29 @@ export default function AiScapePage() {
                                     onInspectOptionBeforeAfter={(ba) => {
                                       setInspectedBeforeAfter(ba);
                                       setInspectorTab('studio');
+                                    }}
+                                    onRequestModify={(opt) => {
+                                      const pKey =
+                                        activeUploadedPhotoIdRef.current ||
+                                        selectedSampleId ||
+                                        (activeImageDataUrl ? activeImageDataUrl.slice(-48) : 'photo_current');
+                                      const activePass = designPasses.find(
+                                        (p) => p.photoKey === pKey && p.status === 'active'
+                                      );
+                                      if (
+                                        activePass &&
+                                        !activePass.unlimitedModifications &&
+                                        activePass.modificationsUsed >=
+                                          activePass.freeModificationsLimit +
+                                            activePass.extraModificationsPurchased
+                                      ) {
+                                        setDesignPassModalMode('upgrade_mods');
+                                        return;
+                                      }
+                                      setInputValue(
+                                        `Modify Option 0${opt.optionNumber} (${opt.title}): `
+                                      );
+                                      textareaRef.current?.focus();
                                     }}
                                   />
                                 );
@@ -2413,6 +2597,7 @@ export default function AiScapePage() {
             onBookSelectedDesign={handleBookSelectedDesign}
             onDeleteSelectedDesign={handleDeleteSelectedDesign}
             onInspectWorkOrder={(order) => setViewingWorkOrder(order)}
+            onLeaveFeedback={(order) => setFeedbackOrder(order)}
             onQuickPrompt={(prompt) => void sendMessage(prompt)}
             isSending={isSending}
           />
@@ -2480,6 +2665,10 @@ export default function AiScapePage() {
                 setMobileInspectorOpen(false);
                 setViewingWorkOrder(order);
               }}
+              onLeaveFeedback={(order) => {
+                setMobileInspectorOpen(false);
+                setFeedbackOrder(order);
+              }}
               onQuickPrompt={(prompt) => {
                 setMobileInspectorOpen(false);
                 void sendMessage(prompt);
@@ -2490,7 +2679,7 @@ export default function AiScapePage() {
         </div>
       )}
 
-      {/* Finalize Selection, Token Deposit Checkout & Gardener Work Order Modal */}
+      {/* Finalize Selection, Live Slot Picker, Contract Terms & 20% Token Deposit Modal */}
       {(finalizingTarget || viewingWorkOrder) && (
         <FinalizeOrderModal
           option={finalizingTarget?.option ?? null}
@@ -2499,11 +2688,101 @@ export default function AiScapePage() {
           verifiedNurseries={[]}
           defaultCustomerName={authUser?.name || ''}
           defaultCustomerPhone={authUser?.phone || ''}
+          defaultCustomerEmail={authUser?.email || ''}
+          activeDesignPass={(() => {
+            const pKey =
+              activeUploadedPhotoIdRef.current ||
+              selectedSampleId ||
+              (activeImageDataUrl ? activeImageDataUrl.slice(-48) : 'photo_current');
+            return (
+              designPasses.find((p) => p.photoKey === pKey && p.status === 'active') ||
+              designPasses.find((p) => p.status === 'active') ||
+              null
+            );
+          })()}
+          visitorId={visitorId}
           onClose={() => {
             setFinalizingTarget(null);
             setViewingWorkOrder(null);
           }}
-          onOrderDispatched={handleOrderDispatched}
+          onLeaveFeedback={(order) => {
+            setFinalizingTarget(null);
+            setViewingWorkOrder(null);
+            setFeedbackOrder(order);
+          }}
+          onOrderDispatched={(order, wa) => {
+            handleOrderDispatched(order, wa);
+            if (order.designPassId) {
+              setDesignPasses((prev) =>
+                prev.map((p) =>
+                  p.passId === order.designPassId
+                    ? { ...p, status: 'redeemed', redeemedOrderId: order.orderId }
+                    : p
+                )
+              );
+            }
+          }}
+        />
+      )}
+
+      {/* Refundable Design Pass & Modifications Modal */}
+      {designPassModalMode && (
+        <DesignPassModal
+          mode={designPassModalMode}
+          photoKey={
+            activeUploadedPhotoIdRef.current ||
+            selectedSampleId ||
+            (activeImageDataUrl ? activeImageDataUrl.slice(-48) : 'photo_current')
+          }
+          photoLabel={
+            selectedSample?.label ||
+            (activeImageSource === 'camera'
+              ? 'Captured Space Photo'
+              : 'Uploaded Space Photo')
+          }
+          activePass={(() => {
+            const pKey =
+              activeUploadedPhotoIdRef.current ||
+              selectedSampleId ||
+              (activeImageDataUrl ? activeImageDataUrl.slice(-48) : 'photo_current');
+            return (
+              designPasses.find((p) => p.photoKey === pKey && p.status === 'active') ||
+              null
+            );
+          })()}
+          activeFreeOffer={
+            publicOffers.find((o) => o.waiveDesignPassFee && o.remainingRedemptions > 0) ||
+            null
+          }
+          defaultPhone={authUser?.phone || ''}
+          defaultName={authUser?.name || ''}
+          defaultCity={activeCity}
+          visitorId={visitorId}
+          onClose={() => setDesignPassModalMode(null)}
+          onPassUpdated={(updatedPass) => {
+            setDesignPasses((prev) => {
+              const exists = prev.some((p) => p.passId === updatedPass.passId);
+              return exists
+                ? prev.map((p) => (p.passId === updatedPass.passId ? updatedPass : p))
+                : [updatedPass, ...prev];
+            });
+            setDesignPassModalMode(null);
+          }}
+        />
+      )}
+
+      {/* Post-Work Customer Feedback Modal */}
+      {feedbackOrder && (
+        <CustomerFeedbackModal
+          order={feedbackOrder}
+          onClose={() => setFeedbackOrder(null)}
+          onSubmitted={(orderId) => {
+            setWorkOrders((prev) =>
+              prev.map((o) =>
+                o.orderId === orderId ? { ...o, feedbackSubmitted: true } : o
+              )
+            );
+          }}
         />
       )}
 
@@ -2518,6 +2797,7 @@ export default function AiScapePage() {
       {/* Phone Number + OTP Login Modal */}
       {loginModalOpen && (
         <PhoneLoginModal
+          deployment={deployment}
           mode={authMode}
           smsProvider={smsProvider}
           devTestOtpHint={devTestOtpHint}
@@ -2531,6 +2811,7 @@ export default function AiScapePage() {
       {accountDrawerOpen && authUser && (
         <AccountDrawerModal
           user={authUser}
+          deployment={deployment}
           authMode={authMode}
           onClose={() => setAccountDrawerOpen(false)}
           onUserUpdated={handleUserUpdated}

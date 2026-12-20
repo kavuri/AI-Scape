@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -8,23 +8,40 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  Clock,
   Download,
+  FileText,
+  Gift,
   Loader2,
+  Mail,
+  MessageCircle,
+  MessageSquare,
   Minus,
   Plus,
   RotateCcw,
   ShieldCheck,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  calculateSetupEstimate,
+  computeTokenAmount,
+  CONTRACT_TERMS_AND_DISCLAIMERS,
+  PRICING_POLICY,
+} from '@/lib/pricingPolicy';
 import type {
+  BookableSlotOption,
   CostLineItem,
+  CustomerDesignPassView,
   DispatchedWorkOrder,
   LandscapeOptionItem,
   NurseryPlace,
+  OfferEvaluationResult,
+  PublicMarketingOffer,
   WhatsAppMessageRecord,
 } from '@/lib/types';
 
@@ -35,18 +52,16 @@ interface FinalizeOrderModalProps {
   verifiedNurseries?: NurseryPlace[];
   defaultCustomerName?: string;
   defaultCustomerPhone?: string;
+  defaultCustomerEmail?: string;
+  activeDesignPass?: CustomerDesignPassView | null;
+  visitorId?: string | null;
   onClose: () => void;
+  onLeaveFeedback?: (order: DispatchedWorkOrder) => void;
   onOrderDispatched: (
     order: DispatchedWorkOrder,
     whatsappNotification?: WhatsAppMessageRecord | null
   ) => void;
 }
-
-const TIME_SLOTS = [
-  'Morning (9:00 AM – 12:00 PM)',
-  'Afternoon (2:00 PM – 5:00 PM)',
-  'Weekend Morning (9:30 AM – 1:00 PM)',
-];
 
 const PAYMENT_METHODS: Array<{
   id: 'UPI' | 'Card' | 'NetBanking';
@@ -57,22 +72,6 @@ const PAYMENT_METHODS: Array<{
   { id: 'Card', label: 'Debit / Credit Card', hint: 'Simulated demo checkout' },
   { id: 'NetBanking', label: 'NetBanking', hint: 'Direct bank transfer' },
 ];
-
-function getDefaultInstallDate(): string {
-  const date = new Date();
-  date.setDate(date.getDate() + 2);
-  return date.toISOString().split('T')[0];
-}
-
-function computeTokenAmount(total: number, currencyCode: string): number {
-  const raw = total * 0.15;
-  if (currencyCode === 'INR') {
-    const rounded = Math.round(raw / 100) * 100;
-    return Math.max(500, Math.min(total, rounded || 500));
-  }
-  const rounded = Math.round(raw / 5) * 5;
-  return Math.max(15, Math.min(total, rounded || 15));
-}
 
 function downloadWorkOrderSummary(order: DispatchedWorkOrder) {
   const lines = [
@@ -86,10 +85,13 @@ function downloadWorkOrderSummary(order: DispatchedWorkOrder) {
     `Option:        ${order.optionTitle} (${order.styleLabel})`,
     `City:          ${order.city}`,
     `Partner:       ${order.gardenerPartner}`,
+    order.leadDays ? `Arrival Lead:  ${order.leadDays} days` : '',
+    order.setupTimeLabel ? `Setup Time:    ${order.setupTimeLabel}` : '',
     ``,
     `CUSTOMER & SITE SCHEDULE`,
     `Customer:      ${order.customerName}`,
     `Phone:         ${order.customerPhone}`,
+    order.customerEmail ? `Email:         ${order.customerEmail}` : '',
     `Site Address:  ${order.siteAddress}`,
     `Install Date:  ${order.preferredDate}`,
     `Time Slot:     ${order.preferredSlot}`,
@@ -103,8 +105,13 @@ function downloadWorkOrderSummary(order: DispatchedWorkOrder) {
     ``,
     `PAYMENT LEDGER`,
     `Total Scaping Estimate:  ${order.currencySymbol}${order.totalAmount.toLocaleString()} (${order.currencyCode})`,
-    `Token Deposit Paid:      ${order.currencySymbol}${order.tokenPaid.toLocaleString()} via ${order.paymentMethod} (Demo Checkout)`,
+    `20% Booking Token:       ${order.currencySymbol}${order.tokenPaid.toLocaleString()}`,
+    order.designPassCredit
+      ? `Design Pass Refunded:    -${order.currencySymbol}${order.designPassCredit.toLocaleString()}`
+      : '',
+    `Net Token Paid Now:      ${order.currencySymbol}${(order.netTokenPaid ?? order.tokenPaid).toLocaleString()} via ${order.paymentMethod} (Demo)`,
     `Balance on Completion:   ${order.currencySymbol}${order.balanceOnCompletion.toLocaleString()}`,
+    order.contractAccepted ? `Contract Terms:          Accepted` : '',
   ].filter(Boolean);
 
   const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
@@ -125,7 +132,11 @@ export function FinalizeOrderModal({
   verifiedNurseries = [],
   defaultCustomerName = '',
   defaultCustomerPhone = '',
+  defaultCustomerEmail = '',
+  activeDesignPass = null,
+  visitorId = null,
   onClose,
+  onLeaveFeedback,
   onOrderDispatched,
 }: FinalizeOrderModalProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -158,15 +169,21 @@ export function FinalizeOrderModal({
   const [selectedPartner, setSelectedPartner] = useState(defaultPartner);
   const [customPartnerName, setCustomPartnerName] = useState('');
 
-  // Site visit & contact form
+  // Customer contact & live available slot state
   const [customerName, setCustomerName] = useState(defaultCustomerName);
   const [customerPhone, setCustomerPhone] = useState(defaultCustomerPhone);
+  const [customerEmail, setCustomerEmail] = useState(defaultCustomerEmail);
   const [siteAddress, setSiteAddress] = useState('');
-  const [preferredDate, setPreferredDate] = useState(getDefaultInstallDate);
-  const [preferredSlot, setPreferredSlot] = useState(TIME_SLOTS[0]);
+  const [preferredDate, setPreferredDate] = useState('');
+  const [preferredSlot, setPreferredSlot] = useState('Morning (9:00 AM – 12:00 PM)');
   const [specialNotes, setSpecialNotes] = useState('');
 
-  // Simulated token checkout state
+  const [availableDays, setAvailableDays] = useState<BookableSlotOption[]>([]);
+  const [loadingSlots, setLoadingSlots] = useState(false);
+
+  // Contract & token payment state
+  const [contractAccepted, setContractAccepted] = useState(false);
+  const [showFullContract, setShowFullContract] = useState(true);
   const [paymentMethod, setPaymentMethod] = useState<
     'UPI' | 'Card' | 'NetBanking'
   >('UPI');
@@ -187,11 +204,131 @@ export function FinalizeOrderModal({
   const currencySymbol =
     option?.currencySymbol || dispatchedOrder?.currencySymbol || '₹';
 
-  const tokenAmount = useMemo(
-    () => computeTokenAmount(totalAmount, currencyCode),
-    [totalAmount, currencyCode]
+  // Live Setup Time (Z) and Lead Days (Y) calculation
+  const setupEstimate = useMemo(
+    () => calculateSetupEstimate(editableItems, totalAmount),
+    [editableItems, totalAmount]
   );
-  const balanceOnCompletion = Math.max(0, totalAmount - tokenAmount);
+
+  // Marketing offer / promo code state
+  const [publicOffers, setPublicOffers] = useState<PublicMarketingOffer[]>([]);
+  const [offerCodeInput, setOfferCodeInput] = useState('');
+  const [appliedOffer, setAppliedOffer] = useState<OfferEvaluationResult | null>(null);
+  const [offerError, setOfferError] = useState<string | null>(null);
+  const [checkingOffer, setCheckingOffer] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/customer/offers')
+      .then((res) => (res.ok ? res.json() : { offers: [] }))
+      .then((data: { offers?: PublicMarketingOffer[] }) => {
+        if (!active || !Array.isArray(data.offers)) return;
+        setPublicOffers(
+          data.offers.filter(
+            (o) =>
+              o.waiveSetupFee ||
+              (o.discountPercent ?? 0) > 0 ||
+              (o.discountFlatAmount ?? 0) > 0 ||
+              (o.freePlantsBonusCount ?? 0) > 0
+          )
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const applyOfferCode = async (overrideCode?: string) => {
+    const code = (overrideCode ?? offerCodeInput).trim().toUpperCase();
+    if (!code) {
+      setOfferError('Enter an offer code to apply.');
+      return;
+    }
+    setCheckingOffer(true);
+    setOfferError(null);
+    try {
+      const res = await fetch('/api/customer/offers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ai-scape-client',
+        },
+        body: JSON.stringify({
+          context: 'order',
+          offerCode: code,
+          phone: customerPhone.trim(),
+          address: siteAddress.trim(),
+          items: activeItems.map(({ excluded: _excluded, ...rest }) => rest),
+          orderSubtotal: totalAmount,
+          currencyCode,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as OfferEvaluationResult & {
+        error?: string;
+      };
+      if (!res.ok || !data.eligible) {
+        setAppliedOffer(null);
+        setOfferError(data.reason || data.error || 'Offer code is not eligible.');
+        return;
+      }
+      setOfferCodeInput(code);
+      setAppliedOffer(data);
+    } catch {
+      setOfferError('Unable to validate offer code right now.');
+    } finally {
+      setCheckingOffer(false);
+    }
+  };
+
+  const offerDiscountAmount = appliedOffer?.eligible ? appliedOffer.discountAmount : 0;
+  const discountedTotalAmount = Math.max(0, totalAmount - offerDiscountAmount);
+
+  // 20% Token Deposit minus refundable Design Pass fee (0 if claimed via free offer)
+  const grossTokenAmount = useMemo(
+    () => computeTokenAmount(discountedTotalAmount, currencyCode),
+    [discountedTotalAmount, currencyCode]
+  );
+  const designPassCredit =
+    activeDesignPass && activeDesignPass.status === 'active'
+      ? Math.min(grossTokenAmount, activeDesignPass.feePaid)
+      : 0;
+  const netTokenPayable = Math.max(0, grossTokenAmount - designPassCredit);
+  const balanceOnCompletion = Math.max(0, discountedTotalAmount - grossTokenAmount);
+
+  // Fetch live bookable slots when entering Step 2
+  useEffect(() => {
+    if (step !== 2 || dispatchedOrder) return;
+    let active = true;
+    setLoadingSlots(true);
+    fetch(
+      `/api/customer/slots?scale=${encodeURIComponent(setupEstimate.scale)}&leadDays=${setupEstimate.leadDays}`
+    )
+      .then((res) => (res.ok ? res.json() : { days: [] }))
+      .then((data: { days?: BookableSlotOption[] }) => {
+        if (!active) return;
+        const days = Array.isArray(data.days) ? data.days : [];
+        setAvailableDays(days);
+        if (!preferredDate && days.length > 0) {
+          const firstWithSlot =
+            days.find((d) => d.slots.some((s) => s.available)) || days[0];
+          const firstSlot =
+            firstWithSlot.slots.find((s) => s.available) ||
+            firstWithSlot.slots[0];
+          if (firstWithSlot && firstSlot) {
+            setPreferredDate(firstWithSlot.date);
+            setPreferredSlot(firstSlot.label);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingSlots(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [step, setupEstimate.scale, setupEstimate.leadDays, dispatchedOrder, preferredDate]);
 
   const updateItemQty = (index: number, delta: number) => {
     setEditableItems((prev) =>
@@ -232,12 +369,22 @@ export function FinalizeOrderModal({
       );
       return;
     }
+    if (!preferredDate) {
+      setFormError('Please select an available installation slot.');
+      return;
+    }
     setFormError(null);
     setStep(3);
   };
 
   const handleDispatchOrder = async () => {
     if (!option || submitting) return;
+    if (!contractAccepted) {
+      setFormError(
+        'Please read and accept the contract terms and disclaimers to place your order.'
+      );
+      return;
+    }
     setSubmitting(true);
     setFormError(null);
 
@@ -259,6 +406,7 @@ export function FinalizeOrderModal({
           gardenerPartner: finalPartner,
           customerName: customerName.trim(),
           customerPhone: customerPhone.trim(),
+          customerEmail: customerEmail.trim() || null,
           siteAddress: siteAddress.trim(),
           preferredDate,
           preferredSlot,
@@ -267,7 +415,13 @@ export function FinalizeOrderModal({
           currencyCode,
           currencySymbol,
           items: activeItems.map(({ excluded: _excluded, ...rest }) => rest),
-          tokenPaid: tokenAmount,
+          designPassId:
+            activeDesignPass && activeDesignPass.status === 'active'
+              ? activeDesignPass.passId
+              : null,
+          visitorId,
+          contractAccepted: true,
+          offerCode: appliedOffer?.eligible ? appliedOffer.offer?.code || null : null,
         }),
       });
 
@@ -309,7 +463,7 @@ export function FinalizeOrderModal({
             <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#C25E3A]">
               {dispatchedOrder
                 ? 'Gardener Work Order Confirmed'
-                : 'Finalize Scape & Dispatch Gardener'}
+                : 'Finalize Scape & Book Installation'}
             </p>
             <h2 className="font-display text-xl font-medium text-[#181C18]">
               {dispatchedOrder
@@ -331,9 +485,9 @@ export function FinalizeOrderModal({
         {!dispatchedOrder && (
           <div className="grid grid-cols-3 border-b border-[#E6E0D5] bg-[#FAF8F4] px-5 py-2.5 text-xs">
             {[
-              { num: 1 as const, label: '1. Scope & Cost' },
-              { num: 2 as const, label: '2. Site & Schedule' },
-              { num: 3 as const, label: '3. Token Deposit' },
+              { num: 1 as const, label: '1. Scope & Time' },
+              { num: 2 as const, label: '2. Choose Slot' },
+              { num: 3 as const, label: '3. Terms & 20% Token' },
             ].map((s) => (
               <div
                 key={s.num}
@@ -373,29 +527,65 @@ export function FinalizeOrderModal({
 
           {dispatchedOrder ? (
             /* Dispatched Work Order Receipt */
-            <div className="space-y-5">
+            <div className="space-y-4">
               <div className="flex items-start gap-3.5 rounded-2xl border border-[#CBE0D1] bg-[#F1F8F3] p-4">
                 <CheckCircle2 className="h-6 w-6 shrink-0 text-[#1B5E3A] mt-0.5" />
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <p className="text-sm font-semibold text-[#153C27]">
-                    Token Deposit Recorded & Work Order Dispatched
+                    Order Placed — Gardener Dispatched
                   </p>
                   <p className="text-xs leading-relaxed text-[#2C553E]">
-                    Work Order{' '}
-                    <span className="font-mono-tabular font-semibold">
-                      {dispatchedOrder.orderId}
-                    </span>{' '}
-                    has been sent to{' '}
-                    <strong>{dispatchedOrder.gardenerPartner}</strong> with your
-                    pictorial layout and full bill of materials. They will
-                    confirm your site visit for{' '}
-                    <strong>{dispatchedOrder.preferredDate}</strong> (
-                    {dispatchedOrder.preferredSlot}).
+                    A gardener will reach your place with the items and set up the space as per your design in{' '}
+                    <strong>{dispatchedOrder.leadDays || setupEstimate.leadDays} days</strong>{' '}
+                    (slot: <strong>{dispatchedOrder.preferredDate} · {dispatchedOrder.preferredSlot}</strong>).
+                    Installation will take approx.{' '}
+                    <strong>{dispatchedOrder.setupTimeLabel || setupEstimate.setupLabel}</strong>.
                   </p>
                 </div>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-[180px_minmax(0,1fr)] rounded-2xl border border-[#E4DFD4] bg-white p-4">
+              {/* Notification Channels Confirmation */}
+              {dispatchedOrder.notificationChannels && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
+                  <div className="flex items-center gap-2 rounded-xl border border-[#E4DFD4] bg-white px-3 py-2.5">
+                    <MessageCircle className="h-4 w-4 shrink-0 text-[#1B5E3A]" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#181C18]">WhatsApp</div>
+                      <div className="truncate text-[11px] text-[#5B635C]">
+                        {dispatchedOrder.notificationChannels.whatsapp === 'sent'
+                          ? 'Sent live'
+                          : 'Queued (sandbox link)'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-xl border border-[#E4DFD4] bg-white px-3 py-2.5">
+                    <Mail className="h-4 w-4 shrink-0 text-[#1B3B2B]" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#181C18]">Email</div>
+                      <div className="truncate text-[11px] text-[#5B635C]">
+                        {dispatchedOrder.notificationChannels.email === 'sent'
+                          ? 'Confirmation sent'
+                          : dispatchedOrder.notificationChannels.email === 'missing_email'
+                            ? 'Add email in profile'
+                            : 'Queued (SMTP pending)'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-xl border border-[#E4DFD4] bg-white px-3 py-2.5">
+                    <MessageSquare className="h-4 w-4 shrink-0 text-[#C25E3A]" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#181C18]">SMS</div>
+                      <div className="truncate text-[11px] text-[#5B635C]">
+                        {dispatchedOrder.notificationChannels.sms === 'sent'
+                          ? 'Sent via SMS'
+                          : 'Queued (SMS setup)'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid gap-4 sm:grid-cols-[160px_minmax(0,1fr)] rounded-2xl border border-[#E4DFD4] bg-white p-4">
                 {(dispatchedOrder.afterImageUrl ||
                   dispatchedOrder.beforeImageUrl) && (
                   <img
@@ -407,74 +597,79 @@ export function FinalizeOrderModal({
                     className="aspect-[4/3] w-full rounded-xl object-cover border border-[#EFECE4]"
                   />
                 )}
-                <div className="space-y-2 text-xs">
+                <div className="space-y-1.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-[#181C18]">
                       {dispatchedOrder.optionTitle}
                     </span>
                     <span className="rounded bg-[#EFECE4] px-2 py-0.5 text-[11px] font-medium text-[#1B3B2B]">
-                      {dispatchedOrder.styleLabel}
+                      {dispatchedOrder.orderId}
                     </span>
                   </div>
                   <p className="text-[#525B53]">
-                    <strong>Gardener Partner:</strong>{' '}
-                    {dispatchedOrder.gardenerPartner}
+                    <strong>Gardener Partner:</strong> {dispatchedOrder.gardenerPartner}
                   </p>
                   <p className="text-[#525B53]">
-                    <strong>Customer:</strong> {dispatchedOrder.customerName} (
-                    {dispatchedOrder.customerPhone})
+                    <strong>Customer:</strong> {dispatchedOrder.customerName} ({dispatchedOrder.customerPhone})
                   </p>
                   <p className="text-[#525B53]">
                     <strong>Site:</strong> {dispatchedOrder.siteAddress}
                   </p>
                   <p className="text-[#525B53]">
-                    <strong>Schedule:</strong> {dispatchedOrder.preferredDate} ·{' '}
-                    {dispatchedOrder.preferredSlot}
+                    <strong>Schedule:</strong> {dispatchedOrder.preferredDate} · {dispatchedOrder.preferredSlot}
                   </p>
                 </div>
               </div>
 
-              {/* Receipt Line Items */}
+              {/* Payment Ledger */}
               <div className="rounded-2xl border border-[#E4DFD4] bg-white overflow-hidden">
                 <div className="border-b border-[#EFECE4] bg-[#FCFBF8] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.09em] text-[#5B635C]">
-                  Dispatched Scope & Payment Ledger
+                  Payment Ledger
                 </div>
-                <div className="divide-y divide-[#F0ECE4] px-4">
-                  {dispatchedOrder.items.map((item, i) => (
-                    <div
-                      key={`${item.item}-${i}`}
-                      className="flex items-center justify-between py-2.5 text-xs"
-                    >
-                      <div>
-                        <span className="font-medium text-[#181C18]">
-                          {item.item}
-                        </span>
-                        <span className="ml-2 font-mono-tabular text-[#6B746C]">
-                          ×{item.quantity}
-                        </span>
-                      </div>
-                      <span className="font-mono-tabular font-semibold text-[#181C18]">
-                        {dispatchedOrder.currencySymbol}
-                        {item.totalPrice.toLocaleString()}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-                <div className="border-t border-[#E4DFD4] bg-[#FAF8F4] px-4 py-3 space-y-1.5 text-xs">
+                <div className="px-4 py-3 space-y-1.5 text-xs">
                   <div className="flex justify-between text-[#4A534B]">
-                    <span>Total Scaping Estimate</span>
+                    <span>Total Scaping Estimate ({dispatchedOrder.items.length} items)</span>
                     <span className="font-mono-tabular font-semibold text-[#181C18]">
                       {dispatchedOrder.currencySymbol}
                       {dispatchedOrder.totalAmount.toLocaleString()}
                     </span>
                   </div>
-                  <div className="flex justify-between text-[#1B5E3A] font-medium">
-                    <span>
-                      Token Paid ({dispatchedOrder.paymentMethod} · Demo)
-                    </span>
-                    <span className="font-mono-tabular font-semibold">
-                      −{dispatchedOrder.currencySymbol}
+                  <div className="flex justify-between text-[#4A534B]">
+                    <span>20% Booking Token</span>
+                    <span className="font-mono-tabular font-medium text-[#181C18]">
+                      {dispatchedOrder.currencySymbol}
                       {dispatchedOrder.tokenPaid.toLocaleString()}
+                    </span>
+                  </div>
+                  {(dispatchedOrder.offerDiscountAmount ?? 0) > 0 && (
+                    <div className="flex justify-between text-[#1B5E3A] font-medium">
+                      <span>Offer Discount ({dispatchedOrder.appliedOfferCode})</span>
+                      <span className="font-mono-tabular">
+                        −{dispatchedOrder.currencySymbol}
+                        {dispatchedOrder.offerDiscountAmount!.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  {dispatchedOrder.freePlantsBonusSummary && (
+                    <div className="flex justify-between text-[#1B5E3A] font-medium">
+                      <span>Bonus Included</span>
+                      <span>{dispatchedOrder.freePlantsBonusSummary}</span>
+                    </div>
+                  )}
+                  {(dispatchedOrder.designPassCredit ?? 0) > 0 && (
+                    <div className="flex justify-between text-[#1B5E3A] font-medium">
+                      <span>Refundable Design Pass Credited</span>
+                      <span className="font-mono-tabular">
+                        −{dispatchedOrder.currencySymbol}
+                        {dispatchedOrder.designPassCredit!.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-[#C25E3A] font-semibold">
+                    <span>Net Token Paid Now ({dispatchedOrder.paymentMethod} · Demo)</span>
+                    <span className="font-mono-tabular">
+                      {dispatchedOrder.currencySymbol}
+                      {(dispatchedOrder.netTokenPaid ?? dispatchedOrder.tokenPaid).toLocaleString()}
                     </span>
                   </div>
                   <div className="flex justify-between border-t border-[#E4DFD4] pt-1.5 font-semibold text-[#181C18]">
@@ -488,9 +683,9 @@ export function FinalizeOrderModal({
               </div>
             </div>
           ) : step === 1 && option ? (
-            /* Step 1: Customize Items & Select Gardening Partner */
-            <div className="space-y-5">
-              {/* Chosen Option Banner */}
+            /* Step 1: Customize Items, Live Setup Time & Cost */
+            <div className="space-y-4">
+              {/* Chosen Option Banner + Live Setup Time */}
               <div className="flex items-center gap-3.5 rounded-2xl border border-[#E4DFD4] bg-white p-3">
                 {(option.afterImageUrl || option.beforeImageUrl) && (
                   <img
@@ -501,14 +696,19 @@ export function FinalizeOrderModal({
                 )}
                 <div className="min-w-0 flex-1 space-y-1">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#1B3B2B]">
-                    Option 0{option.optionNumber} · {option.styleLabel}
+                    Option 0{option.optionNumber} · {option.styleLabel} · {setupEstimate.scale.toUpperCase()} scale
                   </p>
                   <p className="text-sm font-semibold text-[#181C18] truncate">
                     {option.title}
                   </p>
-                  <p className="text-xs text-[#636C64]">
-                    {option.estimatedSetupTime} · {option.maintenanceLevel} care
-                    · {city}
+                  <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[#4A534B]">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3.5 w-3.5 text-[#C25E3A]" />
+                      Setup: <strong>{setupEstimate.setupLabel}</strong>
+                    </span>
+                    <span>
+                      Arrives in <strong>{setupEstimate.leadDays} days</strong>
+                    </span>
                   </p>
                 </div>
               </div>
@@ -517,7 +717,7 @@ export function FinalizeOrderModal({
               <div className="rounded-2xl border border-[#E4DFD4] bg-white overflow-hidden">
                 <div className="flex items-center justify-between border-b border-[#EFECE4] bg-[#FCFBF8] px-4 py-2.5">
                   <span className="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#5B635C]">
-                    Customize Plants, Pots, Decor & Labor
+                    Unlimited Free Item Adjustments (Live Cost &amp; Time)
                   </span>
                   <span className="text-[11px] text-[#6B746C]">
                     {activeItems.length} of {editableItems.length} active
@@ -596,7 +796,7 @@ export function FinalizeOrderModal({
                 </div>
               </div>
 
-              {/* Gardening Company / Partner Selection */}
+              {/* Gardening Partner */}
               <div className="rounded-2xl border border-[#E4DFD4] bg-white p-4 space-y-2.5">
                 <label className="flex items-center gap-1.5 text-xs font-semibold text-[#181C18]">
                   <Building2 className="h-3.5 w-3.5 text-[#C25E3A]" />
@@ -651,11 +851,11 @@ export function FinalizeOrderModal({
                 </div>
               </div>
 
-              {/* Cost Summary Strip */}
+              {/* Cost & Time Summary Strip */}
               <div className="grid grid-cols-3 gap-2.5 rounded-2xl border border-[#DFD9CC] bg-white p-3.5 text-center">
                 <div>
                   <p className="text-[10px] uppercase tracking-[0.08em] text-[#6B746C]">
-                    Total Scaping Cost
+                    Total Cost
                   </p>
                   <p className="font-mono-tabular text-base font-semibold text-[#181C18] mt-0.5">
                     {currencySymbol}
@@ -664,127 +864,203 @@ export function FinalizeOrderModal({
                 </div>
                 <div className="border-x border-[#EFECE4]">
                   <p className="text-[10px] uppercase tracking-[0.08em] text-[#C25E3A]">
-                    Token Deposit (15%)
+                    {PRICING_POLICY.tokenPercent}% Token Deposit
                   </p>
                   <p className="font-mono-tabular text-base font-semibold text-[#C25E3A] mt-0.5">
                     {currencySymbol}
-                    {tokenAmount.toLocaleString()}
+                    {grossTokenAmount.toLocaleString()}
                   </p>
+                  {designPassCredit > 0 && (
+                    <p className="text-[10px] font-medium text-[#1B5E3A]">
+                      −{currencySymbol}{designPassCredit} pass credit
+                    </p>
+                  )}
                 </div>
                 <div>
                   <p className="text-[10px] uppercase tracking-[0.08em] text-[#6B746C]">
-                    Balance Later
+                    Est. Setup
                   </p>
-                  <p className="font-mono-tabular text-base font-semibold text-[#1B3B2B] mt-0.5">
-                    {currencySymbol}
-                    {balanceOnCompletion.toLocaleString()}
+                  <p className="text-xs font-semibold text-[#1B3B2B] mt-1">
+                    {setupEstimate.setupLabel}
+                  </p>
+                  <p className="text-[10px] text-[#6B746C]">
+                    {setupEstimate.breakdown}
                   </p>
                 </div>
               </div>
             </div>
           ) : step === 2 ? (
-            /* Step 2: Site Visit & Gardener Dispatch Form */
-            <div className="space-y-4 rounded-2xl border border-[#E4DFD4] bg-white p-4 sm:p-5">
-              <div className="grid gap-3.5 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#2A302A]">
-                    Your Name *
-                  </label>
-                  <Input
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="e.g. Ananya Rao"
-                    className="h-9 text-xs"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#2A302A]">
-                    Phone / WhatsApp *
-                  </label>
-                  <Input
-                    value={customerPhone}
-                    onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder="e.g. +91 98450 12345"
-                    className="h-9 text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[#2A302A]">
-                  Installation Site Address *
-                </label>
-                <Textarea
-                  rows={2}
-                  value={siteAddress}
-                  onChange={(e) => setSiteAddress(e.target.value)}
-                  placeholder="Flat / Villa no., Building name, Neighborhood, Floor & Landmark"
-                  className="text-xs"
-                />
-              </div>
-
-              <div className="grid gap-3.5 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <label className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
+            /* Step 2: Live Available Slot Picker & Site Details */
+            <div className="space-y-4">
+              {/* Slot Picker */}
+              <div className="rounded-2xl border border-[#E4DFD4] bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#181C18]">
                     <Calendar className="h-3.5 w-3.5 text-[#C25E3A]" />
-                    Preferred Installation Date
+                    Choose an Available Gardener Slot
+                  </div>
+                  <span className="text-[11px] text-[#5B635C]">
+                    Earliest arrival: <strong>{setupEstimate.leadDays} days</strong> (sourcing lead time)
+                  </span>
+                </div>
+
+                {loadingSlots ? (
+                  <div className="flex items-center gap-2 py-4 text-xs text-[#6B746C]">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Checking live gardener calendar...
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+                    {availableDays.map((day) => (
+                      <div key={day.date} className="space-y-1.5">
+                        <div className="text-[11px] font-semibold text-[#4A534B]">
+                          {day.weekday}, {day.displayDate}{' '}
+                          <span className="font-mono-tabular font-normal text-[#8C948C]">
+                            ({day.date})
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {day.slots.map((slot) => {
+                            const selected =
+                              preferredDate === day.date &&
+                              preferredSlot === slot.label;
+                            return (
+                              <button
+                                key={slot.slotId}
+                                type="button"
+                                disabled={!slot.available}
+                                onClick={() => {
+                                  setPreferredDate(day.date);
+                                  setPreferredSlot(slot.label);
+                                }}
+                                className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                  selected
+                                    ? 'border-[#1B3B2B] bg-[#F1F8F3] text-[#153C27]'
+                                    : 'border-[#E6E0D5] bg-[#FAF8F4] text-[#3C3933] hover:border-[#1B3B2B]'
+                                }`}
+                              >
+                                <span className="font-medium truncate pr-2">
+                                  {slot.label}
+                                </span>
+                                <span className="font-mono-tabular text-[10px] shrink-0 text-[#1B3B2B]">
+                                  {slot.available
+                                    ? `${slot.availableGardeners} free`
+                                    : 'Full'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Site & Contact Details */}
+              <div className="space-y-3.5 rounded-2xl border border-[#E4DFD4] bg-white p-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[#2A302A]">Your Name *</label>
+                    <Input
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="e.g. Priya Sharma"
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[#2A302A]">Phone / WhatsApp *</label>
+                    <Input
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      placeholder="e.g. +91 98450 12345"
+                      className="h-9 text-xs font-mono-tabular"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-[#2A302A]">
+                    Email ID (for itemized tax invoice &amp; copy)
                   </label>
                   <Input
-                    type="date"
-                    value={preferredDate}
-                    onChange={(e) => setPreferredDate(e.target.value)}
+                    type="email"
+                    value={customerEmail}
+                    onChange={(e) => setCustomerEmail(e.target.value)}
+                    placeholder="you@example.com"
                     className="h-9 text-xs"
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#2A302A]">
-                    Preferred Time Slot
-                  </label>
-                  <select
-                    value={preferredSlot}
-                    onChange={(e) => setPreferredSlot(e.target.value)}
-                    className="h-9 w-full rounded-xl border border-[#DFD9CC] bg-white px-3 text-xs text-[#181C18] focus:border-[#1B3B2B] focus:outline-none"
-                  >
-                    {TIME_SLOTS.map((slot) => (
-                      <option key={slot} value={slot}>
-                        {slot}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[#2A302A]">
-                  Access or Care Notes (Optional)
-                </label>
-                <Input
-                  value={specialNotes}
-                  onChange={(e) => setSpecialNotes(e.target.value)}
-                  placeholder="e.g. Service lift available, pet-friendly plants preferred, water tap on balcony"
-                  className="h-9 text-xs"
-                />
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-[#2A302A]">
+                    Installation Site Address *
+                  </label>
+                  <Textarea
+                    rows={2}
+                    value={siteAddress}
+                    onChange={(e) => setSiteAddress(e.target.value)}
+                    placeholder="Flat / Villa no., Building name, Neighborhood, Floor & Landmark"
+                    className="text-xs"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-[#2A302A]">
+                    Access or Care Notes (Optional)
+                  </label>
+                  <Input
+                    value={specialNotes}
+                    onChange={(e) => setSpecialNotes(e.target.value)}
+                    placeholder="Service lift available, pet-safe plants, water tap location"
+                    className="h-9 text-xs"
+                  />
+                </div>
               </div>
             </div>
           ) : (
-            /* Step 3: Token Deposit Checkout */
+            /* Step 3: Contract Terms, Disclaimers & 20% Token Deposit */
             <div className="space-y-4">
-              {/* Transparent Demo Checkout Notice */}
-              <div className="flex items-start gap-2.5 rounded-xl border border-[#E8D4B8] bg-[#FDF7EE] px-4 py-3 text-xs text-[#6C4718]">
-                <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5 text-[#B46916]" />
-                <div>
-                  <p className="font-semibold">
-                    Simulated Token Deposit Checkout (Demo Mode)
-                  </p>
-                  <p className="text-[11px] leading-relaxed mt-0.5">
-                    No real payment credentials are collected or charged.
-                    Confirming records a refundable 15% booking token and
-                    generates your live Gardener Work Order immediately.
-                  </p>
-                </div>
+              {/* Contract Terms & Disclaimers */}
+              <div className="rounded-2xl border border-[#E4DFD4] bg-white overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowFullContract((prev) => !prev)}
+                  className="flex w-full items-center justify-between border-b border-[#EFECE4] bg-[#FCFBF8] px-4 py-3 text-left text-xs font-semibold text-[#181C18] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-[#C25E3A]" />
+                    Contract Terms &amp; Disclaimers
+                  </span>
+                  <span className="text-[11px] font-medium text-[#1B3B2B]">
+                    {showFullContract ? 'Hide' : 'Read terms'}
+                  </span>
+                </button>
+                {showFullContract && (
+                  <div className="max-h-44 overflow-y-auto px-4 py-3 space-y-2.5 text-[11px] leading-relaxed text-[#4A534B]">
+                    {CONTRACT_TERMS_AND_DISCLAIMERS.map((clause) => (
+                      <div key={clause.title}>
+                        <p className="font-semibold text-[#181C18]">{clause.title}</p>
+                        <p>{clause.body}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <label className="flex items-start gap-2.5 border-t border-[#EFECE4] bg-[#FAF8F4] px-4 py-3 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={contractAccepted}
+                    onChange={(e) => setContractAccepted(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[#1B3B2B]"
+                  />
+                  <span className="text-[#181C18]">
+                    I have read and accept the <strong>Contract Terms &amp; Disclaimers</strong>, including the natural plant variation note, 20% booking token policy, and site readiness terms.
+                  </span>
+                </label>
               </div>
 
-              {/* Payment Method Picker */}
+              {/* Payment Method */}
               <div className="rounded-2xl border border-[#E4DFD4] bg-white p-4 space-y-2.5">
                 <p className="text-xs font-semibold text-[#181C18]">
                   Select Token Payment Method
@@ -803,59 +1079,158 @@ export function FinalizeOrderModal({
                             : 'border-[#E6E0D5] bg-[#FAF8F4] hover:border-[#C7C0B2]'
                         }`}
                       >
-                        <p className="text-xs font-semibold text-[#181C18]">
-                          {pm.label}
-                        </p>
-                        <p className="text-[11px] text-[#6B746C] mt-0.5">
-                          {pm.hint}
-                        </p>
+                        <p className="text-xs font-semibold text-[#181C18]">{pm.label}</p>
+                        <p className="text-[11px] text-[#6B746C] mt-0.5">{pm.hint}</p>
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Final Work Order Review Card */}
+              {/* Promo / Offer Code Section */}
               <div className="rounded-2xl border border-[#E4DFD4] bg-white p-4 space-y-2.5 text-xs">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#5B635C]">
-                  Dispatch Summary
-                </p>
-                <div className="space-y-1.5 text-[#4A534B]">
-                  <div className="flex justify-between gap-2">
-                    <span>Selected Concept</span>
-                    <span className="font-medium text-[#181C18] text-right">
-                      {option?.title} ({activeItems.length} line items)
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span>Assigned Gardener</span>
-                    <span className="font-medium text-[#181C18] text-right">
-                      {selectedPartner === '__custom__'
-                        ? customPartnerName.trim() || defaultPartner
-                        : selectedPartner}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span>Site & Slot</span>
-                    <span className="font-medium text-[#181C18] text-right">
-                      {preferredDate} · {preferredSlot}
-                    </span>
-                  </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#181C18]">
+                    <Tag className="h-3.5 w-3.5 text-[#1B3B2B]" />
+                    Apply Offer or Promo Code
+                  </span>
+                  {appliedOffer?.eligible && appliedOffer.offer && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAppliedOffer(null);
+                        setOfferCodeInput('');
+                        setOfferError(null);
+                      }}
+                      className="text-[11px] font-medium text-[#8F3E21] hover:underline cursor-pointer"
+                    >
+                      Remove ({appliedOffer.offer.code})
+                    </button>
+                  )}
                 </div>
 
-                <div className="border-t border-[#EFECE4] pt-2.5 space-y-1.5">
+                <div className="flex gap-2">
+                  <Input
+                    value={offerCodeInput}
+                    onChange={(e) =>
+                      setOfferCodeInput(
+                        e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '')
+                      )
+                    }
+                    placeholder="e.g. LAUNCH15 or GREENBONUS"
+                    className="h-9 text-xs font-mono-tabular uppercase"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={checkingOffer}
+                    onClick={() => void applyOfferCode()}
+                    className="whitespace-nowrap shrink-0"
+                  >
+                    {checkingOffer ? 'Checking...' : 'Apply'}
+                  </Button>
+                </div>
+
+                {offerError && (
+                  <p className="text-[11px] text-[#8F3E21]">{offerError}</p>
+                )}
+
+                {appliedOffer?.eligible && appliedOffer.offer && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#C6DBC9] bg-[#F2F7F3] px-3 py-2 text-[11px] text-[#1B5E3A]">
+                    <Gift className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>{appliedOffer.offer.code} applied:</strong>{' '}
+                      {appliedOffer.discountAmount > 0
+                        ? `Save ${currencySymbol}${appliedOffer.discountAmount.toLocaleString()}`
+                        : ''}
+                      {appliedOffer.discountAmount > 0 &&
+                      appliedOffer.freePlantsBonusSummary
+                        ? ' + '
+                        : ''}
+                      {appliedOffer.freePlantsBonusSummary || ''}
+                      {appliedOffer.setupFeeWaived ? ' (Setup fee waived)' : ''}
+                    </span>
+                  </div>
+                )}
+
+                {publicOffers.length > 0 && !appliedOffer?.eligible && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span className="text-[11px] text-[#6B746C]">Available:</span>
+                    {publicOffers.slice(0, 4).map((o) => (
+                      <button
+                        key={o.id}
+                        type="button"
+                        onClick={() => void applyOfferCode(o.code)}
+                        className="rounded-lg border border-[#DCD6C8] bg-[#FAF8F4] px-2 py-1 text-[11px] font-medium text-[#1B3B2B] hover:border-[#1B3B2B] cursor-pointer"
+                      >
+                        {o.code}
+                        {o.badgeLabel ? ` · ${o.badgeLabel}` : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Final Ledger Card */}
+              <div className="rounded-2xl border border-[#E4DFD4] bg-white p-4 space-y-2 text-xs">
+                <div className="flex justify-between gap-2 text-[#4A534B]">
+                  <span>Selected Concept &amp; Slot</span>
+                  <span className="font-medium text-[#181C18] text-right">
+                    {preferredDate} · {preferredSlot}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2 text-[#4A534B]">
+                  <span>Arrival &amp; Setup Duration</span>
+                  <span className="font-medium text-[#181C18] text-right">
+                    In {setupEstimate.leadDays} days · Takes {setupEstimate.setupLabel}
+                  </span>
+                </div>
+
+                <div className="border-t border-[#EFECE4] pt-2 space-y-1.5">
                   <div className="flex justify-between">
-                    <span className="text-[#5A635B]">Total Scaping Cost</span>
+                    <span className="text-[#5A635B]">Scaping Subtotal</span>
                     <span className="font-mono-tabular font-semibold text-[#181C18]">
                       {currencySymbol}
                       {totalAmount.toLocaleString()}
                     </span>
                   </div>
+                  {offerDiscountAmount > 0 && (
+                    <div className="flex justify-between text-[#1B5E3A] font-medium">
+                      <span>Offer Discount ({appliedOffer?.offer?.code})</span>
+                      <span className="font-mono-tabular">
+                        −{currencySymbol}
+                        {offerDiscountAmount.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  {appliedOffer?.freePlantsBonusSummary && (
+                    <div className="flex justify-between text-[#1B5E3A] font-medium">
+                      <span>Bonus Included</span>
+                      <span>{appliedOffer.freePlantsBonusSummary}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <span className="text-[#5A635B]">20% Booking Token</span>
+                    <span className="font-mono-tabular font-medium text-[#181C18]">
+                      {currencySymbol}
+                      {grossTokenAmount.toLocaleString()}
+                    </span>
+                  </div>
+                  {designPassCredit > 0 && (
+                    <div className="flex justify-between text-[#1B5E3A] font-medium">
+                      <span>Less: Refundable Design Pass Credit</span>
+                      <span className="font-mono-tabular">
+                        −{currencySymbol}
+                        {designPassCredit.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-[#C25E3A] font-semibold">
-                    <span>Token Payable Now (Adjustable)</span>
+                    <span>Net Token Payable Now</span>
                     <span className="font-mono-tabular text-sm">
                       {currencySymbol}
-                      {tokenAmount.toLocaleString()}
+                      {netTokenPayable.toLocaleString()}
                     </span>
                   </div>
                   <div className="flex justify-between text-[#5A635B]">
@@ -867,6 +1242,13 @@ export function FinalizeOrderModal({
                   </div>
                 </div>
               </div>
+
+              <div className="flex items-start gap-2 rounded-xl border border-[#E8D4B8] bg-[#FDF7EE] px-3.5 py-2.5 text-[11px] text-[#6C4718]">
+                <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5 text-[#B46916]" />
+                <span>
+                  Simulated demo checkout — no real payment details are collected or charged.
+                </span>
+              </div>
             </div>
           )}
         </div>
@@ -875,15 +1257,27 @@ export function FinalizeOrderModal({
         <div className="flex items-center justify-between gap-3 border-t border-[#E6E0D5] bg-white px-5 py-3.5">
           {dispatchedOrder ? (
             <>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => downloadWorkOrderSummary(dispatchedOrder)}
-              >
-                <Download className="h-3.5 w-3.5" />
-                Download Work Order
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => downloadWorkOrderSummary(dispatchedOrder)}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download
+                </Button>
+                {onLeaveFeedback && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onLeaveFeedback(dispatchedOrder)}
+                  >
+                    Leave Feedback
+                  </Button>
+                )}
+              </div>
               <Button type="button" size="sm" variant="primary" onClick={onClose}>
                 Done
               </Button>
@@ -899,7 +1293,7 @@ export function FinalizeOrderModal({
                 variant="primary"
                 onClick={handleContinueFromStep1}
               >
-                Continue to Site Details
+                Choose Available Slot
                 <ArrowRight className="h-3.5 w-3.5" />
               </Button>
             </>
@@ -923,7 +1317,7 @@ export function FinalizeOrderModal({
                 variant="primary"
                 onClick={handleContinueFromStep2}
               >
-                Review Token Deposit
+                Review Terms &amp; 20% Token
                 <ArrowRight className="h-3.5 w-3.5" />
               </Button>
             </>
@@ -946,18 +1340,18 @@ export function FinalizeOrderModal({
                 type="button"
                 size="sm"
                 variant="primary"
-                disabled={submitting}
+                disabled={submitting || !contractAccepted}
                 onClick={() => void handleDispatchOrder()}
               >
                 {submitting ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Dispatching Work Order...
+                    Placing Order...
                   </>
                 ) : (
                   <>
                     Pay {currencySymbol}
-                    {tokenAmount.toLocaleString()} Token & Dispatch Gardener
+                    {netTokenPayable.toLocaleString()} &amp; Book Gardener
                     <ArrowRight className="h-3.5 w-3.5" />
                   </>
                 )}

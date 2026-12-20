@@ -17,11 +17,13 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type {
   AuthenticatedUser,
+  DeploymentStage,
   DevTestAccountPreview,
   UserRole,
 } from '@/lib/types';
 
 interface PhoneLoginModalProps {
+  deployment?: DeploymentStage;
   mode: 'development' | 'production';
   smsProvider: string;
   devTestOtpHint?: string;
@@ -37,6 +39,7 @@ const ROLE_ICONS: Record<UserRole, typeof User> = {
 };
 
 export function PhoneLoginModal({
+  deployment = 'dev',
   mode,
   smsProvider,
   devTestOtpHint,
@@ -190,8 +193,8 @@ export function PhoneLoginModal({
             </h2>
             <p className="text-xs text-[#5B635C]">
               {mode === 'development'
-                ? 'Development mode · Use a test persona or any phone number with the shared OTP'
-                : `SMS verification via ${smsProvider === 'unconfigured' ? 'SMS provider (setup required)' : smsProvider.toUpperCase()}`}
+                ? `${deployment.toUpperCase()} deployment · Use a test persona or any phone number with the shared OTP`
+                : `${deployment.toUpperCase()} deployment · SMS verification via ${smsProvider === 'unconfigured' ? 'SMS provider (setup required)' : smsProvider.toUpperCase()}`}
             </p>
           </div>
           <button

@@ -14,6 +14,7 @@ export async function GET(req: Request) {
 
   const payload: AuthStateResponse = {
     user,
+    deployment: config.deployment,
     mode: config.mode,
     smsProvider: config.smsProvider,
     ...(config.mode === 'development'

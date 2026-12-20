@@ -27,6 +27,10 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BeforeAfterSlider } from '@/components/BeforeAfterSlider';
+import {
+  calculateSetupEstimate,
+  computeTokenAmount,
+} from '@/lib/pricingPolicy';
 import type {
   BeforeAfterArtifact,
   CostLineItem,
@@ -47,6 +51,7 @@ interface LandscapeOptionsGalleryProps {
     option: LandscapeOptionItem,
     viewMode: 'full' | 'compare'
   ) => void;
+  onRequestModify?: (option: LandscapeOptionItem) => void;
 }
 
 interface ThumbnailState {
@@ -114,37 +119,28 @@ function computeOptionTotals(opt: LandscapeOptionItem): {
   adjustedToken: number;
   excludedCount: number;
   activeCount: number;
+  setupLabel: string;
+  leadDays: number;
 } {
   const excludedCount = opt.costItems.filter((c) => c.excluded).length;
   const activeCount = opt.costItems.length - excludedCount;
-  if (excludedCount === 0) {
-    return {
-      adjustedTotal: opt.estimatedTotal,
-      adjustedToken: opt.tokenDepositAmount,
-      excludedCount: 0,
-      activeCount: opt.costItems.length,
-    };
-  }
   const excludedSum = opt.costItems
     .filter((c) => c.excluded)
     .reduce((sum, c) => sum + c.totalPrice, 0);
-  const adjustedTotal = Math.max(0, opt.estimatedTotal - excludedSum);
-  let adjustedToken = 0;
-  if (adjustedTotal > 0) {
-    const raw = adjustedTotal * 0.15;
-    if (opt.currencyCode === 'INR') {
-      const rounded = Math.round(raw / 100) * 100;
-      adjustedToken = Math.max(500, Math.min(adjustedTotal, rounded || 500));
-    } else {
-      const rounded = Math.round(raw / 5) * 5;
-      adjustedToken = Math.max(15, Math.min(adjustedTotal, rounded || 15));
-    }
-  }
+  const adjustedTotal =
+    excludedCount === 0
+      ? opt.estimatedTotal
+      : Math.max(0, opt.estimatedTotal - excludedSum);
+  const adjustedToken = computeTokenAmount(adjustedTotal, opt.currencyCode);
+  const estimate = calculateSetupEstimate(opt.costItems, adjustedTotal);
+
   return {
     adjustedTotal,
     adjustedToken,
     excludedCount,
     activeCount,
+    setupLabel: estimate.setupLabel,
+    leadDays: estimate.leadDays,
   };
 }
 
@@ -154,6 +150,7 @@ export function LandscapeOptionsGallery({
   onOptionsUpdated,
   onInspectOptionBeforeAfter,
   onSelectOption,
+  onRequestModify,
 }: LandscapeOptionsGalleryProps) {
   const [options, setOptions] = useState<LandscapeOptionItem[]>(
     artifact.options.slice(0, MAX_DESIGNS)
@@ -1477,43 +1474,65 @@ export function LandscapeOptionsGallery({
 
             {/* Bottom Booking & Actions Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#ECE7DD] bg-[#FAF8F4] px-4 py-3.5 sm:px-5">
-              <div className="text-xs text-[#525B53]">
-                {focusedTotals && focusedTotals.excludedCount > 0 && (
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[#525B53]">
+                {focusedTotals && (
                   <span>
                     <strong className="font-mono-tabular text-[#181C18]">
                       {focusedTotals.activeCount}
                     </strong>{' '}
-                    of {focusedOption.costItems.length} items selected · Total{' '}
+                    items · Total{' '}
                     <strong className="font-mono-tabular text-[#1B3B2B]">
                       {focusedOption.currencySymbol}
                       {focusedTotals.adjustedTotal.toLocaleString()}
-                    </strong>
+                    </strong>{' '}
+                    · 20% token{' '}
+                    <strong className="font-mono-tabular text-[#C25E3A]">
+                      {focusedOption.currencySymbol}
+                      {focusedTotals.adjustedToken.toLocaleString()}
+                    </strong>{' '}
+                    · Est. <strong>{focusedTotals.setupLabel}</strong> (arrives in{' '}
+                    {focusedTotals.leadDays}d)
                   </span>
                 )}
               </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="primary"
-                disabled={Boolean(focusedTotals && focusedTotals.activeCount === 0)}
-                onClick={() =>
-                  onSelectAndFinalize(
-                    focusedTotals
-                      ? {
-                          ...focusedOption,
-                          estimatedTotal: focusedTotals.adjustedTotal,
-                          tokenDepositAmount: focusedTotals.adjustedToken,
-                        }
-                      : focusedOption,
-                    artifact.city
-                  )
-                }
-                className="px-4 whitespace-nowrap"
-              >
-                Finalize Layout {formatOptionNum(focusedOption.optionNumber)} &amp;
-                Book Gardener
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {onRequestModify && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onRequestModify(focusedOption)}
+                    className="whitespace-nowrap"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    Modify This Design
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  disabled={Boolean(focusedTotals && focusedTotals.activeCount === 0)}
+                  onClick={() =>
+                    onSelectAndFinalize(
+                      focusedTotals
+                        ? {
+                            ...focusedOption,
+                            estimatedTotal: focusedTotals.adjustedTotal,
+                            tokenDepositAmount: focusedTotals.adjustedToken,
+                            estimatedSetupTime: focusedTotals.setupLabel,
+                          }
+                        : focusedOption,
+                      artifact.city
+                    )
+                  }
+                  className="px-4 whitespace-nowrap"
+                >
+                  Finalize Layout {formatOptionNum(focusedOption.optionNumber)} &amp;
+                  Book Gardener
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </div>
           </div>
         )}

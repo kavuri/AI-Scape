@@ -189,6 +189,7 @@ export interface DispatchedWorkOrder {
   gardenerPartner: string;
   customerName: string;
   customerPhone: string;
+  customerEmail?: string | null;
   siteAddress: string;
   preferredDate: string;
   preferredSlot: string;
@@ -198,8 +199,29 @@ export interface DispatchedWorkOrder {
   currencySymbol: string;
   items: CostLineItem[];
   totalAmount: number;
-  tokenPaid: number;
+  tokenPaid: number; // Gross 20% token deposit
+  designPassId?: string | null;
+  designPassCredit?: number; // Refunded ₹499 design pass credited toward booking
+  netTokenPaid?: number; // Cash charged at booking (tokenPaid - designPassCredit)
   balanceOnCompletion: number;
+  leadDays?: number; // Y days until gardener arrives with items
+  setupDays?: number;
+  setupTimeLabel?: string; // Z setup duration label
+  contractAccepted?: boolean;
+  contractAcceptedAt?: string;
+  notificationChannels?: {
+    whatsapp: 'sent' | 'sandbox' | 'failed' | 'skipped';
+    email: 'sent' | 'queued_no_smtp' | 'missing_email';
+    sms: 'sent' | 'queued_no_provider';
+  };
+  feedbackSubmitted?: boolean;
+  appliedOfferId?: string | null;
+  appliedOfferCode?: string | null;
+  appliedOfferTitle?: string | null;
+  offerDiscountAmount?: number;
+  setupFeeWaived?: boolean;
+  freePlantsBonusSummary?: string | null;
+  originalSubtotal?: number;
 }
 
 export interface ChatHistoryTurn {
@@ -333,12 +355,51 @@ export interface DevTestAccountPreview {
   description: string;
 }
 
+export type DeploymentStage = 'dev' | 'uat' | 'prod';
+
 export interface AuthStateResponse {
   user: AuthenticatedUser | null;
+  deployment: DeploymentStage;
   mode: 'development' | 'production';
   smsProvider: 'dev' | 'twilio' | 'msg91' | 'webhook' | 'unconfigured';
   devTestOtpHint?: string;
   testAccounts?: DevTestAccountPreview[];
+}
+
+export interface CustomerDesignPassView {
+  passId: string;
+  photoKey: string;
+  photoLabel: string;
+  feePaid: number;
+  currencyCode: string;
+  currencySymbol: string;
+  modificationsUsed: number;
+  freeModificationsLimit: number;
+  extraModificationsPurchased: number;
+  unlimitedModifications: boolean;
+  extraFeesPaid: number;
+  status: 'active' | 'redeemed';
+  redeemedOrderId?: string;
+  paymentMethod: 'UPI' | 'Card' | 'NetBanking';
+  createdAt: string;
+  updatedAt: string;
+  originalFee?: number;
+  appliedOfferId?: string | null;
+  appliedOfferCode?: string | null;
+  appliedOfferTitle?: string | null;
+}
+
+export interface BookableSlotOption {
+  date: string; // YYYY-MM-DD
+  weekday: string;
+  displayDate: string;
+  slots: Array<{
+    slotId: string;
+    label: string;
+    availableGardeners: number;
+    recommended: boolean;
+    available: boolean;
+  }>;
 }
 
 export type WhatsAppMessageDirection = 'outbound' | 'inbound';
@@ -679,6 +740,98 @@ export interface OwnerFeedbackStats {
   distribution: Array<{ stars: number; count: number; percent: number }>;
 }
 
+export type MarketingOfferType =
+  | 'first_n_free_design'
+  | 'free_design_and_setup'
+  | 'free_plants_bonus'
+  | 'discount_percent'
+  | 'discount_flat'
+  | 'launch_offer';
+
+export interface MarketingOffer {
+  id: string;
+  title: string;
+  description: string;
+  code: string;
+  type: MarketingOfferType;
+  enabled: boolean;
+  autoApply: boolean;
+  newCustomersOnly: boolean;
+  waiveDesignPassFee: boolean;
+  waiveSetupFee: boolean;
+  freePlantsBonusCount?: number;
+  freePlantsBonusLabel?: string;
+  discountPercent?: number;
+  discountFlatAmount?: number;
+  minOrderValue?: number;
+  maxDiscountAmount?: number;
+  maxTotalRedemptions: number;
+  usedRedemptions: number;
+  validFrom?: string;
+  validUntil?: string;
+  badgeLabel?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicMarketingOffer {
+  id: string;
+  title: string;
+  description: string;
+  code: string;
+  type: MarketingOfferType;
+  autoApply: boolean;
+  newCustomersOnly: boolean;
+  waiveDesignPassFee: boolean;
+  waiveSetupFee: boolean;
+  freePlantsBonusCount?: number;
+  freePlantsBonusLabel?: string;
+  discountPercent?: number;
+  discountFlatAmount?: number;
+  minOrderValue?: number;
+  maxDiscountAmount?: number;
+  maxTotalRedemptions: number;
+  remainingRedemptions: number;
+  badgeLabel?: string;
+  validUntil?: string;
+}
+
+export interface OfferRedemptionRecord {
+  id: string;
+  offerId: string;
+  offerTitle: string;
+  offerCode: string;
+  redemptionType: 'design_pass' | 'order';
+  customerName: string;
+  phoneMasked: string;
+  phoneKey: string;
+  addressKey: string;
+  city: string;
+  discountAmount: number;
+  bonusSummary?: string;
+  relatedId: string;
+  createdAt: string;
+}
+
+export interface OfferEvaluationResult {
+  eligible: boolean;
+  offer?: PublicMarketingOffer;
+  reason?: string;
+  discountAmount: number;
+  setupFeeWaived: boolean;
+  designPassWaived: boolean;
+  freePlantsBonusSummary: string | null;
+}
+
+export interface OwnerOfferStats {
+  totalOffers: number;
+  activeOffers: number;
+  totalRedemptions: number;
+  totalDiscountValue: number;
+  freeDesignClaimed: number;
+  freeDesignQuota: number;
+}
+
 export interface OwnerOverviewResponse {
   gardeners: OwnerGardener[];
   availability: GardenerAvailabilityEntry[];
@@ -691,7 +844,9 @@ export interface OwnerOverviewResponse {
   unreadNotifications: number;
   salesMetrics: OwnerSalesMetrics;
   feedbackStats: OwnerFeedbackStats;
+  offers: MarketingOffer[];
+  offerRedemptions: OfferRedemptionRecord[];
+  offerStats: OwnerOfferStats;
   emailConfigured: boolean;
   ownerEmail: string;
 }
-

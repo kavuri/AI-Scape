@@ -1883,6 +1883,8 @@ export async function claimVisitorDataForUser(
   }
 }
 
+const accountProfileWriteQueue = new Map<string, Promise<void>>();
+
 /**
  * Persists or updates the authenticated persona profile snapshot (including
  * customer invoice email and WhatsApp opt-in) under /visitors/{visitorId}/accountProfiles/{accountId}.
@@ -1904,33 +1906,61 @@ export async function saveAccountProfileToDb(
   const docPath = `visitors/${visitorId}/accountProfiles/${docId}`;
   const docRef = doc(db, 'visitors', visitorId, 'accountProfiles', docId);
 
+  const prevTask = accountProfileWriteQueue.get(docPath) ?? Promise.resolve();
+  const nextTask = prevTask
+    .catch(() => {})
+    .then(async () => {
+      const nextName = clampStr(user.name, 120, 'User');
+      const nextEmail = user.email ? clampStr(user.email, 160) : null;
+      const nextEmailVerified = Boolean(user.emailVerified);
+      const nextWhatsappOptIn = Boolean(user.whatsappOptIn);
+
+      try {
+        const existingSnap = await getDoc(docRef);
+        if (existingSnap.exists()) {
+          const cur = existingSnap.data();
+          if (
+            cur.name === nextName &&
+            (cur.email ?? null) === nextEmail &&
+            Boolean(cur.emailVerified) === nextEmailVerified &&
+            Boolean(cur.whatsappOptIn) === nextWhatsappOptIn
+          ) {
+            return;
+          }
+          await updateDoc(docRef, {
+            name: nextName,
+            email: nextEmail,
+            emailVerified: nextEmailVerified,
+            whatsappOptIn: nextWhatsappOptIn,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(docRef, {
+            id: docId,
+            visitorId,
+            userId: null,
+            phone: clampStr(user.phone, 20),
+            role: user.role,
+            name: nextName,
+            email: nextEmail,
+            emailVerified: nextEmailVerified,
+            whatsappOptIn: nextWhatsappOptIn,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, docPath);
+      }
+    });
+
+  accountProfileWriteQueue.set(docPath, nextTask);
   try {
-    const existingSnap = await getDoc(docRef);
-    if (existingSnap.exists()) {
-      await updateDoc(docRef, {
-        name: clampStr(user.name, 120, 'User'),
-        email: user.email ? clampStr(user.email, 160) : null,
-        emailVerified: Boolean(user.emailVerified),
-        whatsappOptIn: Boolean(user.whatsappOptIn),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(docRef, {
-        id: docId,
-        visitorId,
-        userId: null,
-        phone: clampStr(user.phone, 20),
-        role: user.role,
-        name: clampStr(user.name, 120, 'User'),
-        email: user.email ? clampStr(user.email, 160) : null,
-        emailVerified: Boolean(user.emailVerified),
-        whatsappOptIn: Boolean(user.whatsappOptIn),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    await nextTask;
+  } finally {
+    if (accountProfileWriteQueue.get(docPath) === nextTask) {
+      accountProfileWriteQueue.delete(docPath);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, docPath);
   }
 }
 

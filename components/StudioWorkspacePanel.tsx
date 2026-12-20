@@ -107,6 +107,7 @@ interface StudioWorkspacePanelProps {
   onBookSelectedDesign?: (design: PersistedSelectedDesign) => void;
   onDeleteSelectedDesign?: (id: string) => void;
   onInspectWorkOrder: (order: DispatchedWorkOrder) => void;
+  onLeaveFeedback?: (order: DispatchedWorkOrder) => void;
   onQuickPrompt: (prompt: string) => void;
   isSending?: boolean;
 }
@@ -751,6 +752,7 @@ export function StudioWorkspacePanel({
   onBookSelectedDesign,
   onDeleteSelectedDesign,
   onInspectWorkOrder,
+  onLeaveFeedback,
   onQuickPrompt,
   isSending = false,
 }: StudioWorkspacePanelProps) {
@@ -1089,15 +1091,35 @@ export function StudioWorkspacePanel({
                       </span>
                     </div>
 
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="subtle"
-                      className="w-full text-xs"
-                      onClick={() => onInspectWorkOrder(order)}
-                    >
-                      View Work Order Receipt
-                    </Button>
+                    {order.leadDays && order.setupTimeLabel && (
+                      <p className="text-[11px] text-[#525B53]">
+                        Arrives in <strong>{order.leadDays} days</strong> · Takes{' '}
+                        <strong>{order.setupTimeLabel}</strong>
+                      </p>
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="subtle"
+                        className="flex-1 text-xs"
+                        onClick={() => onInspectWorkOrder(order)}
+                      >
+                        View Receipt
+                      </Button>
+                      {onLeaveFeedback && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="text-xs whitespace-nowrap shrink-0"
+                          onClick={() => onLeaveFeedback(order)}
+                        >
+                          {order.feedbackSubmitted ? 'Feedback Sent' : 'Leave Feedback'}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))

@@ -16,10 +16,11 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { AuthenticatedUser, UserRole } from '@/lib/types';
+import type { AuthenticatedUser, DeploymentStage, UserRole } from '@/lib/types';
 
 interface AccountDrawerModalProps {
   user: AuthenticatedUser;
+  deployment: DeploymentStage;
   authMode: 'development' | 'production';
   onClose: () => void;
   onUserUpdated: (user: AuthenticatedUser) => void;
@@ -50,6 +51,7 @@ const ROLE_META: Record<
 
 export function AccountDrawerModal({
   user,
+  deployment,
   authMode,
   onClose,
   onUserUpdated,
@@ -184,9 +186,11 @@ export function AccountDrawerModal({
           <div className="space-y-1 text-xs leading-relaxed text-[#525B53]">
             <p>{roleMeta.summary}</p>
             <p className="text-[11px] text-[#6B746C]">
-              Auth mode:{' '}
+              Deployment:{' '}
+              <span className="font-mono-tabular font-semibold uppercase">{deployment}</span>{' '}
+              ·{' '}
               {authMode === 'development'
-                ? 'Development (3 test personas enabled)'
+                ? 'Test personas enabled'
                 : 'Production SMS OTP'}
             </p>
           </div>

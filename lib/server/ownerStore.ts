@@ -22,6 +22,11 @@ import type {
   ProcurementOrder,
   ProjectScale,
 } from '@/lib/types';
+import {
+  getOfferStatsForOwner,
+  listAllOffersForOwner,
+  listOfferRedemptionsForOwner,
+} from '@/lib/server/offersStore';
 
 export function maskAadhaar(raw: string): string {
   const digits = raw.replace(/\D/g, '');
@@ -835,6 +840,9 @@ export function getOwnerOverviewSnapshot(ownerEmail = 'owner@aiscape.example'): 
     unreadNotifications: state.notifications.filter((n) => !n.read).length,
     salesMetrics: computeSalesMetrics(state),
     feedbackStats: computeFeedbackStats(state),
+    offers: listAllOffersForOwner(),
+    offerRedemptions: listOfferRedemptionsForOwner(),
+    offerStats: getOfferStatsForOwner(),
     emailConfigured: Boolean(process.env.SMTP_HOST || process.env.RESEND_API_KEY),
     ownerEmail,
   };
@@ -1393,3 +1401,102 @@ export function getNurseryContractById(id: string): NurseryContract | null {
 export function getOwnerWorkOrderById(orderId: string): OwnerWorkOrder | null {
   return getOwnerState().workOrders.find((w) => w.orderId === orderId) ?? null;
 }
+
+export function getBookableSlotsForCustomer(params: {
+  scale: ProjectScale;
+  leadDays: number;
+  daysAhead?: number;
+}): Array<{
+  date: string;
+  weekday: string;
+  displayDate: string;
+  slots: Array<{
+    slotId: string;
+    label: string;
+    availableGardeners: number;
+    recommended: boolean;
+    available: boolean;
+  }>;
+}> {
+  const state = getOwnerState();
+  const rankMap: Record<ProjectScale, number> = { small: 1, medium: 2, large: 3 };
+  const requiredRank = rankMap[params.scale] || 1;
+  const eligibleGardeners = state.gardeners.filter(
+    (g) => g.status === 'active' && rankMap[g.maxScale] >= requiredRank
+  );
+  const startDay = Math.max(1, Math.min(7, Math.round(params.leadDays || 2)));
+  const count = Math.max(4, Math.min(12, Math.round(params.daysAhead || 7)));
+
+  const results = [];
+  for (let i = 0; i < count; i++) {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + startDay + i);
+    const iso = d.toISOString().split('T')[0];
+    const isWeekend = d.getDay() === 0 || d.getDay() === 6;
+    const weekday = d.toLocaleDateString('en-IN', { weekday: 'short' });
+    const displayDate = d.toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+    });
+
+    const morningCount = eligibleGardeners.filter((g) => {
+      const entry = state.availability.find(
+        (a) => a.gardenerId === g.id && a.date === iso
+      );
+      if (!entry) return true;
+      if (entry.status === 'available') return true;
+      if (entry.status === 'half_day' && entry.shift === 'Morning') return true;
+      return false;
+    }).length;
+
+    const afternoonCount = eligibleGardeners.filter((g) => {
+      const entry = state.availability.find(
+        (a) => a.gardenerId === g.id && a.date === iso
+      );
+      if (!entry) return true;
+      if (entry.status === 'available') return true;
+      if (entry.status === 'half_day' && entry.shift === 'Afternoon') return true;
+      return false;
+    }).length;
+
+    const slots = isWeekend
+      ? [
+          {
+            slotId: `${iso}_weekend_morning`,
+            label: 'Weekend Morning (9:30 AM – 1:00 PM)',
+            availableGardeners: morningCount,
+            recommended: i === 0 && morningCount > 0,
+            available: morningCount > 0,
+          },
+          {
+            slotId: `${iso}_afternoon`,
+            label: 'Afternoon (2:00 PM – 5:00 PM)',
+            availableGardeners: afternoonCount,
+            recommended: i === 0 && morningCount === 0 && afternoonCount > 0,
+            available: afternoonCount > 0,
+          },
+        ]
+      : [
+          {
+            slotId: `${iso}_morning`,
+            label: 'Morning (9:00 AM – 12:00 PM)',
+            availableGardeners: morningCount,
+            recommended: i === 0 && morningCount > 0,
+            available: morningCount > 0,
+          },
+          {
+            slotId: `${iso}_afternoon`,
+            label: 'Afternoon (2:00 PM – 5:00 PM)',
+            availableGardeners: afternoonCount,
+            recommended: i === 0 && morningCount === 0 && afternoonCount > 0,
+            available: afternoonCount > 0,
+          },
+        ];
+
+    results.push({ date: iso, weekday, displayDate, slots });
+  }
+
+  return results;
+}
+

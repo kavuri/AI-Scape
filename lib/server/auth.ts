@@ -30,7 +30,10 @@ export type SmsProviderType =
   | 'webhook'
   | 'unconfigured';
 
+export type DeploymentStage = 'dev' | 'uat' | 'prod';
+
 export interface AuthRuntimeConfig {
+  deployment: DeploymentStage;
   mode: 'development' | 'production';
   smsProvider: SmsProviderType;
   devOtp: string;
@@ -60,31 +63,41 @@ function detectLiveSmsProvider(): Exclude<SmsProviderType, 'dev' | 'unconfigured
 }
 
 export function getAuthRuntimeConfig(): AuthRuntimeConfig {
-  const requestedMode = (process.env.AUTH_MODE || '').trim().toLowerCase();
+  const rawDeploy = (process.env.DEPLOYMENT || 'dev').trim().toLowerCase();
+  const deployment: DeploymentStage =
+    rawDeploy === 'prod' || rawDeploy === 'production'
+      ? 'prod'
+      : rawDeploy === 'uat'
+        ? 'uat'
+        : 'dev';
+
   const liveProvider = detectLiveSmsProvider();
 
-  // Explicit production mode strictly requires a real SMS provider and disables dummy OTP
-  if (requestedMode === 'production') {
+  // Prod deployment strictly requires a real SMS provider and disables dummy OTP
+  if (deployment === 'prod') {
     return {
+      deployment: 'prod',
       mode: 'production',
       smsProvider: liveProvider || 'unconfigured',
       devOtp: '',
     };
   }
 
-  // If a real SMS provider is fully configured and AUTH_MODE isn't forced to dev, use live SMS
-  if (liveProvider && requestedMode !== 'dev') {
+  // If a real SMS provider is fully configured in UAT, use live SMS
+  if (liveProvider && deployment === 'uat') {
     return {
+      deployment: 'uat',
       mode: 'production',
       smsProvider: liveProvider,
       devOtp: '',
     };
   }
 
-  // Development deployment mode: 3 dummy phone users + shared test OTP
+  // Dev / UAT (without live SMS creds): 3 dummy phone users + shared test OTP
   const rawDevOtp = (process.env.DEV_TEST_OTP || '123456').trim();
   const devOtp = /^\d{6}$/.test(rawDevOtp) ? rawDevOtp : '123456';
   return {
+    deployment,
     mode: 'development',
     smsProvider: 'dev',
     devOtp,
