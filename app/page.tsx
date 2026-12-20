@@ -11,10 +11,12 @@ import {
   Leaf,
   Loader2,
   MapPin,
+  MessageCircle,
   Mic,
   PanelRight,
   RotateCcw,
   Sparkles,
+  UserRound,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -24,6 +26,11 @@ import { CostBreakdownTable } from '@/components/CostBreakdownTable';
 import { LandscapeOptionsGallery } from '@/components/LandscapeOptionsGallery';
 import { FinalizeOrderModal } from '@/components/FinalizeOrderModal';
 import { CameraCaptureModal } from '@/components/CameraCaptureModal';
+import { PhoneLoginModal } from '@/components/PhoneLoginModal';
+import { AccountDrawerModal } from '@/components/AccountDrawerModal';
+import { CustomerEmailNudge } from '@/components/CustomerEmailNudge';
+import { WhatsAppHubModal } from '@/components/WhatsAppHubModal';
+import OwnerConsole from '@/components/OwnerConsole';
 import {
   StudioWorkspacePanel,
   type SampleSpaceOption,
@@ -35,10 +42,12 @@ import {
   deleteUploadedPhotoFromDb,
   initVisitorSession,
   loadVisitorWorkspaceData,
+  saveAccountProfileToDb,
   saveDesignGenerationToDb,
   saveGeneratedViewsToDb,
   saveSavedDesignToDb,
   saveUploadedPhotoToDb,
+  saveWhatsAppMessageToDb,
   saveWorkOrderToDb,
   syncVisitorSiteContext,
   updateDesignGenerationOptionsInDb,
@@ -46,10 +55,13 @@ import {
   upsertSelectedDesignToDb,
 } from '@/lib/visitorStore';
 import type {
+  AuthenticatedUser,
+  AuthStateResponse,
   BeforeAfterArtifact,
   ChatArtifact,
   ChatMessage,
   DesignPlanArtifact,
+  DevTestAccountPreview,
   DispatchedWorkOrder,
   LandscapeOptionItem,
   LandscapeOptionsArtifact,
@@ -59,6 +71,7 @@ import type {
   PersistedUploadedPhoto,
   SavedDesignSnapshot,
   ToolExecutionTrace,
+  WhatsAppMessageRecord,
 } from '@/lib/types';
 
 const SAVED_DESIGNS_KEY = 'ai-scape-saved-designs-v1';
@@ -259,6 +272,18 @@ export default function AiScapePage() {
   const [viewingWorkOrder, setViewingWorkOrder] =
     useState<DispatchedWorkOrder | null>(null);
 
+  // Phone-OTP authentication, personas & WhatsApp communication state
+  const [authUser, setAuthUser] = useState<AuthenticatedUser | null>(null);
+  const [authMode, setAuthMode] = useState<'development' | 'production'>('development');
+  const [smsProvider, setSmsProvider] = useState<string>('dev');
+  const [devTestOtpHint, setDevTestOtpHint] = useState<string | undefined>(undefined);
+  const [testAccounts, setTestAccounts] = useState<DevTestAccountPreview[]>([]);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
+  const [whatsAppHubOpen, setWhatsAppHubOpen] = useState(false);
+  const [emailNudgeDismissed, setEmailNudgeDismissed] = useState(false);
+  const [ownerPreviewCustomerStudio, setOwnerPreviewCustomerStudio] = useState(false);
+
   // Press-and-hold voice dictation state
   const [dictationState, setDictationState] = useState<
     'idle' | 'recording' | 'transcribing'
@@ -280,6 +305,31 @@ export default function AiScapePage() {
   const optionIdToViewIdRef = useRef<Record<string, string>>({});
   const optionUpdateTimerRef = useRef<number | null>(null);
   const selectedDesignTimerRef = useRef<number | null>(null);
+
+  // Hydrate phone-OTP auth session & runtime config (dev test personas vs production SMS)
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/session', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: AuthStateResponse | null) => {
+        if (!active || !data) return;
+        setAuthMode(data.mode);
+        setSmsProvider(data.smsProvider);
+        setDevTestOtpHint(data.devTestOtpHint);
+        setTestAccounts(data.testAccounts ?? []);
+        setAuthUser(data.user);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Sync authenticated persona profile snapshot into visitor's Firestore path
+  useEffect(() => {
+    if (!visitorId || !authUser) return;
+    void saveAccountProfileToDb(visitorId, authUser).catch(() => {});
+  }, [visitorId, authUser]);
 
   // Bootstrap visitor identity (cookie + IP/location/device metadata) & hydrate from Firestore
   useEffect(() => {
@@ -1043,10 +1093,30 @@ export default function AiScapePage() {
   );
 
   const handleOrderDispatched = useCallback(
-    (order: DispatchedWorkOrder) => {
+    (
+      order: DispatchedWorkOrder,
+      whatsappNotification?: WhatsAppMessageRecord | null
+    ) => {
       persistWorkOrders([order, ...workOrders].slice(0, 20));
       if (visitorIdRef.current) {
         void saveWorkOrderToDb(visitorIdRef.current, order).catch(() => {});
+        if (whatsappNotification) {
+          void saveWhatsAppMessageToDb(visitorIdRef.current, {
+            id: whatsappNotification.id,
+            accountId: whatsappNotification.accountId,
+            phone: whatsappNotification.phone,
+            recipientName: whatsappNotification.recipientName,
+            direction: whatsappNotification.direction,
+            messageType: whatsappNotification.messageType,
+            templateName: whatsappNotification.templateName,
+            body: whatsappNotification.body,
+            status: whatsappNotification.status,
+            mode: whatsappNotification.mode,
+            externalMessageId: whatsappNotification.externalMessageId,
+            relatedOrderId: whatsappNotification.relatedOrderId,
+            sentByRole: whatsappNotification.sentByRole,
+          }).catch(() => {});
+        }
       }
       setInspectorTab('orders');
       setMessages((prev) => [
@@ -1054,12 +1124,68 @@ export default function AiScapePage() {
         {
           id: `order-${Date.now()}`,
           role: 'assistant',
-          content: `Work Order ${order.orderId} for "${order.optionTitle}" has been dispatched to ${order.gardenerPartner}. Token paid: ${order.currencySymbol}${order.tokenPaid.toLocaleString()} (balance ${order.currencySymbol}${order.balanceOnCompletion.toLocaleString()} due on completion). Scheduled for ${order.preferredDate} (${order.preferredSlot}).`,
+          content: `Work Order ${order.orderId} for "${order.optionTitle}" has been dispatched to ${order.gardenerPartner}. Token paid: ${order.currencySymbol}${order.tokenPaid.toLocaleString()} (balance ${order.currencySymbol}${order.balanceOnCompletion.toLocaleString()} due on completion). Scheduled for ${order.preferredDate} (${order.preferredSlot}).${whatsappNotification ? ` A WhatsApp confirmation has been queued for ${whatsappNotification.phone}.` : ''}`,
           createdAt: new Date().toISOString(),
         },
       ]);
     },
     [workOrders, persistWorkOrders]
+  );
+
+  const handleAuthenticated = useCallback(
+    (user: AuthenticatedUser) => {
+      setAuthUser(user);
+      setLoginModalOpen(false);
+      setEmailNudgeDismissed(false);
+      if (visitorIdRef.current) {
+        void saveAccountProfileToDb(visitorIdRef.current, user).catch(() => {});
+      }
+    },
+    []
+  );
+
+  const handleUserUpdated = useCallback((updated: AuthenticatedUser) => {
+    setAuthUser(updated);
+    if (visitorIdRef.current) {
+      void saveAccountProfileToDb(visitorIdRef.current, updated).catch(() => {});
+    }
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'ai-scape-client' },
+        credentials: 'include',
+      });
+    } catch {
+      // ignore network error and clear local UI state
+    }
+    setAuthUser(null);
+    setAccountDrawerOpen(false);
+    setWhatsAppHubOpen(false);
+  }, []);
+
+  const handleWhatsAppMessageSent = useCallback(
+    (message: WhatsAppMessageRecord) => {
+      if (!visitorIdRef.current) return;
+      void saveWhatsAppMessageToDb(visitorIdRef.current, {
+        id: message.id,
+        accountId: message.accountId,
+        phone: message.phone,
+        recipientName: message.recipientName,
+        direction: message.direction,
+        messageType: message.messageType,
+        templateName: message.templateName,
+        body: message.body,
+        status: message.status,
+        mode: message.mode,
+        externalMessageId: message.externalMessageId,
+        relatedOrderId: message.relatedOrderId,
+        sentByRole: message.sentByRole,
+      }).catch(() => {});
+    },
+    []
   );
 
   const findExistingSavedDesign = useCallback(
@@ -1489,6 +1615,53 @@ export default function AiScapePage() {
   const selectedSample =
     SAMPLE_SPACES.find((s) => s.id === selectedSampleId) || null;
 
+  if (authUser?.role === 'owner' && !ownerPreviewCustomerStudio) {
+    return (
+      <>
+        <OwnerConsole
+          user={authUser}
+          onOpenCustomerStudio={() => setOwnerPreviewCustomerStudio(true)}
+          onOpenWhatsApp={() => setWhatsAppHubOpen(true)}
+          onOpenAccount={() => setAccountDrawerOpen(true)}
+          onLogout={() => void handleLogout()}
+        />
+
+        {loginModalOpen && (
+          <PhoneLoginModal
+            mode={authMode}
+            smsProvider={smsProvider}
+            devTestOtpHint={devTestOtpHint}
+            testAccounts={testAccounts}
+            onClose={() => setLoginModalOpen(false)}
+            onAuthenticated={handleAuthenticated}
+          />
+        )}
+
+        {accountDrawerOpen && (
+          <AccountDrawerModal
+            user={authUser}
+            authMode={authMode}
+            onClose={() => setAccountDrawerOpen(false)}
+            onUserUpdated={handleUserUpdated}
+            onLogout={() => void handleLogout()}
+            onOpenWhatsApp={() => {
+              setAccountDrawerOpen(false);
+              setWhatsAppHubOpen(true);
+            }}
+          />
+        )}
+
+        {whatsAppHubOpen && (
+          <WhatsAppHubModal
+            user={authUser}
+            onClose={() => setWhatsAppHubOpen(false)}
+            onMessageSent={handleWhatsAppMessageSent}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F6F4EE]">
       {/* Hidden File Input (Single Upload Entry at Top-Right) */}
@@ -1531,6 +1704,7 @@ export default function AiScapePage() {
               setInspectorTab('orders');
               setMobileInspectorOpen(true);
             }}
+            className="whitespace-nowrap shrink-0"
           >
             <ClipboardCheck className="h-4 w-4" />
             <span>Orders ({workOrders.length})</span>
@@ -1543,8 +1717,25 @@ export default function AiScapePage() {
               setInspectorTab('saved');
               setMobileInspectorOpen(true);
             }}
+            className="whitespace-nowrap shrink-0 hidden md:inline-flex"
           >
-            <span className="hidden md:inline">Saved ({savedDesigns.length})</span>
+            <span>Saved ({savedDesigns.length})</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              if (authUser) {
+                setWhatsAppHubOpen(true);
+              } else {
+                setLoginModalOpen(true);
+              }
+            }}
+            className="whitespace-nowrap shrink-0 hidden sm:inline-flex"
+          >
+            <MessageCircle className="h-4 w-4" />
+            <span className="hidden xl:inline">WhatsApp</span>
           </Button>
           {messages.length > 0 && (
             <Button
@@ -1553,11 +1744,32 @@ export default function AiScapePage() {
               variant="ghost"
               onClick={handleResetCanvas}
               title="Start fresh canvas"
+              className="whitespace-nowrap shrink-0 hidden xl:inline-flex"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">New Canvas</span>
+              <span>New Canvas</span>
             </Button>
           )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              if (authUser) {
+                setAccountDrawerOpen(true);
+              } else {
+                setLoginModalOpen(true);
+              }
+            }}
+            className="whitespace-nowrap shrink-0"
+          >
+            <UserRound className="h-4 w-4" />
+            <span>
+              {authUser
+                ? `${authUser.name.split(' ')[0]} · ${authUser.role.charAt(0).toUpperCase()}${authUser.role.slice(1)}`
+                : 'Sign In'}
+            </span>
+          </Button>
         </nav>
 
         {/* Zone 3: Single Top-Right Photo Upload CTA (+ mobile panel toggle) */}
@@ -1584,6 +1796,61 @@ export default function AiScapePage() {
           </Button>
         </div>
       </header>
+
+      {/* Customer Invoice Email Nudge Banner */}
+      {authUser &&
+        authUser.role === 'customer' &&
+        !authUser.email &&
+        !emailNudgeDismissed && (
+          <CustomerEmailNudge
+            user={authUser}
+            onEmailSaved={handleUserUpdated}
+            onDismiss={() => setEmailNudgeDismissed(true)}
+          />
+        )}
+
+      {/* Subtle Persona Context Bar for Owner & Gardener */}
+      {authUser && (authUser.role === 'owner' || authUser.role === 'gardener') && (
+        <div className="border-b border-[#D8E2DA] bg-[#F2F6F3] px-4 py-2 sm:px-6">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 text-xs text-[#1B3B2B]">
+            <span>
+              Signed in as{' '}
+              <strong className="font-semibold capitalize">
+                {authUser.role}
+              </strong>{' '}
+              ({authUser.name} · {authUser.phone})
+              {authUser.role === 'owner'
+                ? ' — previewing the customer-facing landscape studio.'
+                : ' — gardener field portal workflows will plug directly into this authenticated session.'}
+            </span>
+            <div className="flex items-center gap-3 shrink-0">
+              {authUser.role === 'owner' && (
+                <button
+                  type="button"
+                  onClick={() => setOwnerPreviewCustomerStudio(false)}
+                  className="rounded-md bg-[#1B3B2B] px-2.5 py-1 font-semibold text-white hover:bg-[#244E39] cursor-pointer whitespace-nowrap"
+                >
+                  Back to Owner Console
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setWhatsAppHubOpen(true)}
+                className="font-semibold hover:underline cursor-pointer whitespace-nowrap"
+              >
+                WhatsApp Hub
+              </button>
+              <button
+                type="button"
+                onClick={() => setAccountDrawerOpen(true)}
+                className="font-semibold hover:underline cursor-pointer whitespace-nowrap"
+              >
+                {authUser.role === 'owner' ? 'Accounts & Profile' : 'Profile'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Split-Screen Studio Body */}
       <div className="grid flex-1 min-h-0 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -2230,6 +2497,8 @@ export default function AiScapePage() {
           city={finalizingTarget?.city ?? viewingWorkOrder?.city ?? activeCity}
           existingOrder={viewingWorkOrder}
           verifiedNurseries={[]}
+          defaultCustomerName={authUser?.name || ''}
+          defaultCustomerPhone={authUser?.phone || ''}
           onClose={() => {
             setFinalizingTarget(null);
             setViewingWorkOrder(null);
@@ -2243,6 +2512,42 @@ export default function AiScapePage() {
         <CameraCaptureModal
           onCapture={handleCameraCapture}
           onClose={() => setCameraOpen(false)}
+        />
+      )}
+
+      {/* Phone Number + OTP Login Modal */}
+      {loginModalOpen && (
+        <PhoneLoginModal
+          mode={authMode}
+          smsProvider={smsProvider}
+          devTestOtpHint={devTestOtpHint}
+          testAccounts={testAccounts}
+          onClose={() => setLoginModalOpen(false)}
+          onAuthenticated={handleAuthenticated}
+        />
+      )}
+
+      {/* Authenticated Persona Account & Profile Drawer */}
+      {accountDrawerOpen && authUser && (
+        <AccountDrawerModal
+          user={authUser}
+          authMode={authMode}
+          onClose={() => setAccountDrawerOpen(false)}
+          onUserUpdated={handleUserUpdated}
+          onLogout={() => void handleLogout()}
+          onOpenWhatsApp={() => {
+            setAccountDrawerOpen(false);
+            setWhatsAppHubOpen(true);
+          }}
+        />
+      )}
+
+      {/* WhatsApp API Communication Hub Modal */}
+      {whatsAppHubOpen && authUser && (
+        <WhatsAppHubModal
+          user={authUser}
+          onClose={() => setWhatsAppHubOpen(false)}
+          onMessageSent={handleWhatsAppMessageSent}
         />
       )}
     </div>

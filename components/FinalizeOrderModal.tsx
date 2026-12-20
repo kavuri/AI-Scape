@@ -25,6 +25,7 @@ import type {
   DispatchedWorkOrder,
   LandscapeOptionItem,
   NurseryPlace,
+  WhatsAppMessageRecord,
 } from '@/lib/types';
 
 interface FinalizeOrderModalProps {
@@ -32,8 +33,13 @@ interface FinalizeOrderModalProps {
   city: string;
   existingOrder?: DispatchedWorkOrder | null;
   verifiedNurseries?: NurseryPlace[];
+  defaultCustomerName?: string;
+  defaultCustomerPhone?: string;
   onClose: () => void;
-  onOrderDispatched: (order: DispatchedWorkOrder) => void;
+  onOrderDispatched: (
+    order: DispatchedWorkOrder,
+    whatsappNotification?: WhatsAppMessageRecord | null
+  ) => void;
 }
 
 const TIME_SLOTS = [
@@ -117,6 +123,8 @@ export function FinalizeOrderModal({
   city,
   existingOrder = null,
   verifiedNurseries = [],
+  defaultCustomerName = '',
+  defaultCustomerPhone = '',
   onClose,
   onOrderDispatched,
 }: FinalizeOrderModalProps) {
@@ -151,8 +159,8 @@ export function FinalizeOrderModal({
   const [customPartnerName, setCustomPartnerName] = useState('');
 
   // Site visit & contact form
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerName, setCustomerName] = useState(defaultCustomerName);
+  const [customerPhone, setCustomerPhone] = useState(defaultCustomerPhone);
   const [siteAddress, setSiteAddress] = useState('');
   const [preferredDate, setPreferredDate] = useState(getDefaultInstallDate);
   const [preferredSlot, setPreferredSlot] = useState(TIME_SLOTS[0]);
@@ -265,6 +273,7 @@ export function FinalizeOrderModal({
 
       const payload = (await res.json().catch(() => ({}))) as {
         workOrder?: DispatchedWorkOrder;
+        whatsappNotification?: WhatsAppMessageRecord | null;
         error?: string;
       };
 
@@ -276,7 +285,7 @@ export function FinalizeOrderModal({
       }
 
       setDispatchedOrder(payload.workOrder);
-      onOrderDispatched(payload.workOrder);
+      onOrderDispatched(payload.workOrder, payload.whatsappNotification);
     } catch {
       setFormError('Network error while dispatching work order. Try again.');
     } finally {

@@ -1847,6 +1847,8 @@ export async function claimVisitorDataForUser(
     'selectedDesigns',
     'savedDesigns',
     'workOrders',
+    'accountProfiles',
+    'whatsappMessages',
   ] as const;
 
   for (const sub of subcollections) {
@@ -1880,3 +1882,111 @@ export async function claimVisitorDataForUser(
     }
   }
 }
+
+/**
+ * Persists or updates the authenticated persona profile snapshot (including
+ * customer invoice email and WhatsApp opt-in) under /visitors/{visitorId}/accountProfiles/{accountId}.
+ */
+export async function saveAccountProfileToDb(
+  visitorId: string,
+  user: {
+    id: string;
+    phone: string;
+    role: 'owner' | 'gardener' | 'customer';
+    name: string;
+    email: string | null;
+    emailVerified: boolean;
+    whatsappOptIn: boolean;
+  }
+): Promise<void> {
+  if (!VISITOR_ID_REGEX.test(visitorId) || !user.id) return;
+  const docId = sanitizeDocId(user.id, 'acct');
+  const docPath = `visitors/${visitorId}/accountProfiles/${docId}`;
+  const docRef = doc(db, 'visitors', visitorId, 'accountProfiles', docId);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, {
+        name: clampStr(user.name, 120, 'User'),
+        email: user.email ? clampStr(user.email, 160) : null,
+        emailVerified: Boolean(user.emailVerified),
+        whatsappOptIn: Boolean(user.whatsappOptIn),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        id: docId,
+        visitorId,
+        userId: null,
+        phone: clampStr(user.phone, 20),
+        role: user.role,
+        name: clampStr(user.name, 120, 'User'),
+        email: user.email ? clampStr(user.email, 160) : null,
+        emailVerified: Boolean(user.emailVerified),
+        whatsappOptIn: Boolean(user.whatsappOptIn),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+/**
+ * Persists a WhatsApp communication message log snapshot under /visitors/{visitorId}/whatsappMessages/{messageId}.
+ */
+export async function saveWhatsAppMessageToDb(
+  visitorId: string,
+  message: {
+    id: string;
+    accountId: string | null;
+    phone: string;
+    recipientName: string;
+    direction: 'outbound' | 'inbound';
+    messageType: 'text' | 'template';
+    templateName?: string;
+    body: string;
+    status: 'sent' | 'delivered' | 'read' | 'sandbox' | 'failed';
+    mode: 'live' | 'sandbox';
+    externalMessageId?: string;
+    relatedOrderId?: string;
+    sentByRole: 'owner' | 'gardener' | 'customer' | 'system';
+  }
+): Promise<void> {
+  if (!VISITOR_ID_REGEX.test(visitorId) || !message.id) return;
+  const docId = sanitizeDocId(message.id, 'wa');
+  const docPath = `visitors/${visitorId}/whatsappMessages/${docId}`;
+
+  try {
+    await setDoc(doc(db, 'visitors', visitorId, 'whatsappMessages', docId), {
+      id: docId,
+      visitorId,
+      userId: null,
+      accountId: message.accountId ? clampStr(message.accountId, 128) : null,
+      phone: clampStr(message.phone, 24),
+      recipientName: clampStr(message.recipientName, 120, 'Customer'),
+      direction: message.direction,
+      messageType: message.messageType,
+      templateName: message.templateName
+        ? clampStr(message.templateName, 48)
+        : null,
+      body: clampStr(message.body, 2000),
+      status: message.status,
+      mode: message.mode,
+      externalMessageId: message.externalMessageId
+        ? clampStr(message.externalMessageId, 160)
+        : null,
+      relatedOrderId: message.relatedOrderId
+        ? clampStr(message.relatedOrderId, 80)
+        : null,
+      sentByRole: message.sentByRole,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, docPath);
+  }
+}
+

@@ -165,4 +165,10 @@ for (const testCase of DIRTY_DOZEN_PAYLOADS) {
   testCase.verify();
 }
 
-console.log(`All ${DIRTY_DOZEN_PAYLOADS.length} Dirty Dozen security assertions passed against ${path.basename(rulesPath)}.`);
+// Verify accountProfiles blocks client role/phone tampering
+assert.match(rules, /match \/accountProfiles\/\{accountId\}[\s\S]*?incoming\(\)\.role == existing\(\)\.role/);
+assert.match(rules, /match \/accountProfiles\/\{accountId\}[\s\S]*?incoming\(\)\.phone == existing\(\)\.phone/);
+assert.match(rules, /function isValidWhatsAppMessage\(data\)[\s\S]*?data\.body is string && data\.body\.size\(\) >= 1 && data\.body\.size\(\) <= 2000/);
+assert.match(rules, /match \/whatsappMessages\/\{messageId\}[\s\S]*?isValidWhatsAppMessage\(incoming\(\)\)/);
+
+console.log(`All ${DIRTY_DOZEN_PAYLOADS.length} Dirty Dozen + persona/WhatsApp security assertions passed against ${path.basename(rulesPath)}.`);

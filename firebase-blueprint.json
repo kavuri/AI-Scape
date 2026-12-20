@@ -846,6 +846,199 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AccountProfile": {
+      "title": "AccountProfile",
+      "description": "Phone-OTP authenticated persona profile snapshot isolated under the visitor path.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Server-issued account ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Owning visitorId.",
+          "minLength": 20,
+          "maxLength": 64,
+          "pattern": "^vis_[a-f0-9]{36}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Optional Firebase Auth UID linked later.",
+          "maxLength": 128
+        },
+        "phone": {
+          "type": "string",
+          "description": "Verified E.164 phone number (PII isolated to owner path).",
+          "minLength": 8,
+          "maxLength": 20,
+          "pattern": "^\\+[1-9][0-9]{7,14}$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Server-assigned persona role.",
+          "enum": ["owner", "gardener", "customer"],
+          "maxLength": 16
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name.",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional customer email address for invoice delivery.",
+          "maxLength": 160
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether email has been verified."
+        },
+        "whatsappOptIn": {
+          "type": "boolean",
+          "description": "Whether user opted in to WhatsApp communication."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "visitorId",
+        "phone",
+        "role",
+        "name",
+        "emailVerified",
+        "whatsappOptIn",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WhatsAppMessage": {
+      "title": "WhatsAppMessage",
+      "description": "Persisted WhatsApp API communication message log isolated under the visitor path.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "WhatsApp message log ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Owning visitorId.",
+          "minLength": 20,
+          "maxLength": 64,
+          "pattern": "^vis_[a-f0-9]{36}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Optional Firebase Auth UID linked later.",
+          "maxLength": 128
+        },
+        "accountId": {
+          "type": "string",
+          "description": "Associated phone-auth account ID.",
+          "maxLength": 128
+        },
+        "phone": {
+          "type": "string",
+          "description": "Recipient or sender phone number.",
+          "maxLength": 24
+        },
+        "recipientName": {
+          "type": "string",
+          "description": "Display name of the recipient.",
+          "maxLength": 120
+        },
+        "direction": {
+          "type": "string",
+          "description": "Message direction.",
+          "enum": ["outbound", "inbound"],
+          "maxLength": 16
+        },
+        "messageType": {
+          "type": "string",
+          "description": "Free-form text or structured template message.",
+          "enum": ["text", "template"],
+          "maxLength": 16
+        },
+        "templateName": {
+          "type": "string",
+          "description": "Optional WhatsApp template key.",
+          "maxLength": 48
+        },
+        "body": {
+          "type": "string",
+          "description": "Message content.",
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "description": "Delivery status.",
+          "enum": ["sent", "delivered", "read", "sandbox", "failed"],
+          "maxLength": 16
+        },
+        "mode": {
+          "type": "string",
+          "description": "Live Meta Cloud API or dev sandbox mode.",
+          "enum": ["live", "sandbox"],
+          "maxLength": 16
+        },
+        "externalMessageId": {
+          "type": "string",
+          "description": "Meta WhatsApp message ID if live.",
+          "maxLength": 160
+        },
+        "relatedOrderId": {
+          "type": "string",
+          "description": "Optional linked work order ID.",
+          "maxLength": 80
+        },
+        "sentByRole": {
+          "type": "string",
+          "description": "Role of the sender.",
+          "enum": ["owner", "gardener", "customer", "system"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "visitorId",
+        "phone",
+        "recipientName",
+        "direction",
+        "messageType",
+        "body",
+        "status",
+        "mode",
+        "sentByRole",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -876,6 +1069,14 @@
     "/visitors/{visitorId}/workOrders/{orderId}": {
       "schema": { "$ref": "#/entities/WorkOrder" },
       "description": "Booked and dispatched gardener work orders isolated per visitor."
+    },
+    "/visitors/{visitorId}/accountProfiles/{accountId}": {
+      "schema": { "$ref": "#/entities/AccountProfile" },
+      "description": "Phone-OTP authenticated persona profile snapshot (including customer invoice email and WhatsApp opt-in) isolated per visitor."
+    },
+    "/visitors/{visitorId}/whatsappMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/WhatsAppMessage" },
+      "description": "WhatsApp communication logs isolated per visitor."
     }
   }
 }

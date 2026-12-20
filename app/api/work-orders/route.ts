@@ -1,4 +1,7 @@
 import { NextResponse } from 'next/server';
+import { getAuthenticatedUser, normalizePhoneNumber } from '@/lib/server/auth';
+import { ingestCustomerWorkOrderForOwner } from '@/lib/server/ownerStore';
+import { buildTemplateText, sendWhatsAppMessage } from '@/lib/server/whatsapp';
 import type { CostLineItem, DispatchedWorkOrder } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -91,7 +94,42 @@ export async function POST(req: Request) {
       balanceOnCompletion,
     };
 
-    return NextResponse.json({ workOrder }, { status: 201 });
+    // Dispatch order confirmation via WhatsApp API (live Cloud API or sandbox log)
+    const authedUser = getAuthenticatedUser(req);
+
+    // Push immediately into the Owner Operations Inbox & unread notifications
+    ingestCustomerWorkOrderForOwner(workOrder, authedUser?.email ?? null);
+
+    const normalizedCustomerPhone =
+      normalizePhoneNumber(workOrder.customerPhone) || authedUser?.phone || null;
+
+    let whatsappNotification = null;
+    if (normalizedCustomerPhone) {
+      const confirmationText = buildTemplateText('order_confirmation', {
+        recipientName: workOrder.customerName,
+        orderId: workOrder.orderId,
+        designTitle: workOrder.optionTitle,
+        amount: `${workOrder.currencySymbol}${workOrder.tokenPaid.toLocaleString()}`,
+        visitDate: workOrder.preferredDate,
+        visitSlot: workOrder.preferredSlot,
+      });
+
+      whatsappNotification = await sendWhatsAppMessage({
+        accountId: authedUser?.id ?? null,
+        phone: normalizedCustomerPhone,
+        recipientName: workOrder.customerName,
+        body: confirmationText,
+        messageType: 'template',
+        templateName: 'order_confirmation',
+        relatedOrderId: workOrder.orderId,
+        sentByRole: 'system',
+      }).catch(() => null);
+    }
+
+    return NextResponse.json(
+      { workOrder, whatsappNotification },
+      { status: 201 }
+    );
   } catch (err) {
     return NextResponse.json(
       {

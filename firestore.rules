@@ -517,6 +517,104 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAccountProfile(data) {
+      return data.keys().hasAll([
+          'id',
+          'visitorId',
+          'phone',
+          'role',
+          'name',
+          'emailVerified',
+          'whatsappOptIn',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'visitorId',
+          'userId',
+          'phone',
+          'role',
+          'name',
+          'email',
+          'emailVerified',
+          'whatsappOptIn',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidVisitorId(data.visitorId) &&
+        isValidUserIdField(data) &&
+        data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
+        data.phone.matches('^\\+[1-9][0-9]{7,14}$') &&
+        data.role is string && data.role.size() <= 16 &&
+        data.role in ['owner', 'gardener', 'customer'] &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isOptionalString(data, 'email', 160) &&
+        data.emailVerified is bool &&
+        data.whatsappOptIn is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWhatsAppMessage(data) {
+      return data.keys().hasAll([
+          'id',
+          'visitorId',
+          'phone',
+          'recipientName',
+          'direction',
+          'messageType',
+          'body',
+          'status',
+          'mode',
+          'sentByRole',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'visitorId',
+          'userId',
+          'accountId',
+          'phone',
+          'recipientName',
+          'direction',
+          'messageType',
+          'templateName',
+          'body',
+          'status',
+          'mode',
+          'externalMessageId',
+          'relatedOrderId',
+          'sentByRole',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidVisitorId(data.visitorId) &&
+        isValidUserIdField(data) &&
+        isOptionalString(data, 'accountId', 128) &&
+        data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 24 &&
+        data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 120 &&
+        data.direction is string && data.direction.size() <= 16 &&
+        data.direction in ['outbound', 'inbound'] &&
+        data.messageType is string && data.messageType.size() <= 16 &&
+        data.messageType in ['text', 'template'] &&
+        isOptionalString(data, 'templateName', 48) &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 2000 &&
+        data.status is string && data.status.size() <= 16 &&
+        data.status in ['sent', 'delivered', 'read', 'sandbox', 'failed'] &&
+        data.mode is string && data.mode.size() <= 16 &&
+        data.mode in ['live', 'sandbox'] &&
+        isOptionalString(data, 'externalMessageId', 160) &&
+        isOptionalString(data, 'relatedOrderId', 80) &&
+        data.sentByRole is string && data.sentByRole.size() <= 16 &&
+        data.sentByRole in ['owner', 'gardener', 'customer', 'system'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection: /visitors/{visitorId}
     // -------------------------------------------------------------------------
@@ -863,6 +961,79 @@ service cloud.firestore {
             )
           );
 
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /visitors/{visitorId}/accountProfiles/{accountId}
+      // -----------------------------------------------------------------------
+      match /accountProfiles/{accountId} {
+        allow get: if isValidId(accountId) &&
+          (resource == null || existing().visitorId == visitorId) &&
+          canAccessParentVisitor(visitorId);
+
+        allow list: if isValidVisitorId(visitorId) &&
+          resource.data.visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow create: if isValidId(accountId) &&
+          isValidAccountProfile(incoming()) &&
+          incoming().id == accountId &&
+          incoming().visitorId == visitorId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId);
+
+        allow update: if isValidAccountProfile(incoming()) &&
+          isValidId(accountId) &&
+          existing().visitorId == visitorId &&
+          incoming().id == existing().id &&
+          incoming().visitorId == existing().visitorId &&
+          incoming().phone == existing().phone &&
+          incoming().role == existing().role &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'email',
+              'emailVerified',
+              'whatsappOptIn',
+              'updatedAt'
+            ]) ||
+            (
+              isVerifiedUser() &&
+              (!('userId' in existing()) || existing().userId == null) &&
+              incoming().userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /visitors/{visitorId}/whatsappMessages/{messageId}
+      // -----------------------------------------------------------------------
+      match /whatsappMessages/{messageId} {
+        allow get: if isValidId(messageId) &&
+          (resource == null || existing().visitorId == visitorId) &&
+          canAccessParentVisitor(visitorId);
+
+        allow list: if isValidVisitorId(visitorId) &&
+          resource.data.visitorId == visitorId &&
+          canAccessParentVisitor(visitorId);
+
+        allow create: if isValidId(messageId) &&
+          isValidWhatsAppMessage(incoming()) &&
+          incoming().id == messageId &&
+          incoming().visitorId == visitorId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          canAccessParentVisitor(visitorId);
+
+        allow update: if false;
         allow delete: if false;
       }
     }

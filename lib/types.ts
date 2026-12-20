@@ -310,4 +310,388 @@ export interface PersistedSelectedDesign {
   updatedAtMs: number;
 }
 
+export type UserRole = 'owner' | 'gardener' | 'customer';
+
+export interface AuthenticatedUser {
+  id: string;
+  phone: string;
+  role: UserRole;
+  name: string;
+  email: string | null;
+  emailVerified: boolean;
+  whatsappOptIn: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt: string;
+}
+
+export interface DevTestAccountPreview {
+  role: UserRole;
+  label: string;
+  name: string;
+  phone: string;
+  description: string;
+}
+
+export interface AuthStateResponse {
+  user: AuthenticatedUser | null;
+  mode: 'development' | 'production';
+  smsProvider: 'dev' | 'twilio' | 'msg91' | 'webhook' | 'unconfigured';
+  devTestOtpHint?: string;
+  testAccounts?: DevTestAccountPreview[];
+}
+
+export type WhatsAppMessageDirection = 'outbound' | 'inbound';
+
+export type WhatsAppMessageStatus = 'sent' | 'delivered' | 'read' | 'sandbox' | 'failed';
+
+export type WhatsAppTemplateType =
+  | 'general_update'
+  | 'order_confirmation'
+  | 'invoice_delivery'
+  | 'site_visit_update'
+  | 'welcome_message';
+
+export interface WhatsAppMessageRecord {
+  id: string;
+  accountId: string | null;
+  phone: string;
+  recipientName: string;
+  direction: WhatsAppMessageDirection;
+  messageType: 'text' | 'template';
+  templateName?: WhatsAppTemplateType;
+  body: string;
+  status: WhatsAppMessageStatus;
+  mode: 'live' | 'sandbox';
+  externalMessageId?: string;
+  error?: string;
+  waMeLink?: string;
+  relatedOrderId?: string;
+  sentByRole: UserRole | 'system' | 'customer';
+  createdAt: string;
+}
+
+export interface WhatsAppStatusInfo {
+  configured: boolean;
+  mode: 'live' | 'sandbox';
+  apiVersion: string;
+  phoneNumberConfigured: boolean;
+  webhookConfigured: boolean;
+  businessAccountConfigured: boolean;
+}
+
+// =============================================================================
+// Owner Operations Console Types
+// =============================================================================
+
+export type ProjectScale = 'small' | 'medium' | 'large';
+
+export type AvailabilityStatus = 'available' | 'booked' | 'on_leave' | 'half_day';
+
+export type PaymentModel = 'monthly_salary' | 'per_project' | 'daily_wage';
+
+export interface GardenerPaymentTerms {
+  model: PaymentModel;
+  monthlySalary?: number;
+  dailyWage?: number;
+  commissionPercent?: number;
+  paymentCycle: string;
+  advancePolicy: string;
+  payoutMethod: 'Bank Transfer' | 'UPI' | 'Cheque';
+  accountLabel: string;
+  notes?: string;
+}
+
+export interface OwnerGardener {
+  id: string;
+  accountId: string;
+  name: string;
+  phone: string;
+  email: string | null;
+  city: string;
+  address: string;
+  skills: string[];
+  experienceYears: number;
+  maxScale: ProjectScale;
+  aadhaarMasked: string;
+  panMasked: string;
+  kycVerified: boolean;
+  status: 'active' | 'inactive';
+  rating: number;
+  completedJobs: number;
+  paymentTerms: GardenerPaymentTerms;
+  joinedAt: string;
+  updatedAt: string;
+}
+
+export interface GardenerAvailabilityEntry {
+  id: string;
+  gardenerId: string;
+  date: string; // YYYY-MM-DD
+  status: AvailabilityStatus;
+  shift: 'Full Day' | 'Morning' | 'Afternoon';
+  orderId?: string;
+  note?: string;
+  updatedAt: string;
+}
+
+export type NurseryCategory =
+  | 'Plants'
+  | 'Planters & Pots'
+  | 'Soil & Compost'
+  | 'Fertilizers'
+  | 'Artificial Grass'
+  | 'Mixed Wholesaler';
+
+export interface NurseryCatalogItem {
+  id: string;
+  name: string;
+  category:
+    | 'plants'
+    | 'pots'
+    | 'potting_soil'
+    | 'compost'
+    | 'fertilizers'
+    | 'artificial_grass'
+    | 'decor'
+    | 'lighting';
+  unit: string;
+  agreedUnitPrice: number;
+  availableQty: number;
+  stockStatus: 'in_stock' | 'low_stock' | 'out_of_stock';
+}
+
+export interface NurseryContract {
+  id: string;
+  nurseryName: string;
+  category: NurseryCategory;
+  contactPerson: string;
+  phone: string;
+  email: string | null;
+  city: string;
+  paymentTerms: string;
+  creditDays: number;
+  discountPercent: number;
+  minOrderValue: number;
+  deliverySlaDays: number;
+  validUntil: string;
+  status: 'active' | 'pending' | 'expired';
+  notes?: string;
+  catalog: NurseryCatalogItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface JobCallSheet {
+  callSheetId: string;
+  orderId: string;
+  gardenerId: string;
+  gardenerName: string;
+  gardenerPhone: string;
+  projectTitle: string;
+  scale: ProjectScale;
+  customerName: string;
+  customerPhone: string;
+  siteAddress: string;
+  deadlineDate: string;
+  visitSlot: string;
+  checklist: string[];
+  materialsSummary: Array<{
+    item: string;
+    category: string;
+    quantity: number;
+  }>;
+  supervisorNotes: string;
+  estimatedPayout: number;
+  whatsappStatus: 'sent' | 'sandbox' | 'failed' | 'not_sent';
+  waMeLink?: string;
+  dispatchedAt: string;
+}
+
+export interface OwnerWorkOrder {
+  orderId: string;
+  source: 'customer_studio' | 'manual';
+  status:
+    | 'New — Unassigned'
+    | 'Assigned — Call Sheet Sent'
+    | 'Procurement In Progress'
+    | 'Site Visit Scheduled'
+    | 'Completed'
+    | 'Cancelled';
+  createdAt: string;
+  deadlineDate: string;
+  preferredSlot: string;
+  city: string;
+  optionTitle: string;
+  styleLabel: string;
+  scale: ProjectScale;
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string | null;
+  siteAddress: string;
+  specialNotes?: string;
+  paymentMethod: 'UPI' | 'Card' | 'NetBanking';
+  currencyCode: string;
+  currencySymbol: string;
+  items: CostLineItem[];
+  totalAmount: number;
+  tokenPaid: number;
+  balanceOnCompletion: number;
+  assignedGardenerId?: string | null;
+  assignedGardenerName?: string | null;
+  callSheet?: JobCallSheet | null;
+  procurementOrderIds: string[];
+  notificationRead: boolean;
+}
+
+export interface ProcurementLineItem {
+  item: string;
+  category:
+    | 'plants'
+    | 'pots'
+    | 'potting_soil'
+    | 'compost'
+    | 'fertilizers'
+    | 'artificial_grass'
+    | 'decor'
+    | 'lighting';
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+  notes?: string;
+}
+
+export interface ProcurementOrder {
+  poId: string;
+  workOrderId: string;
+  nurseryContractId: string;
+  nurseryName: string;
+  nurseryPhone: string;
+  isSplitFallback: boolean;
+  deadlineDate: string;
+  status: 'draft' | 'sent' | 'confirmed' | 'delivered' | 'cancelled';
+  items: ProcurementLineItem[];
+  subtotal: number;
+  discountPercent: number;
+  totalAmount: number;
+  paymentTerms: string;
+  whatsappStatus: 'sent' | 'sandbox' | 'failed' | 'not_sent';
+  waMeLink?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MaterialInvoiceCategory =
+  | 'plants'
+  | 'pots'
+  | 'potting_soil'
+  | 'compost'
+  | 'fertilizers'
+  | 'artificial_grass'
+  | 'lighting'
+  | 'decor'
+  | 'labor';
+
+export interface MaterialsInvoiceItem {
+  id: string;
+  description: string;
+  category: MaterialInvoiceCategory;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  totalPrice: number;
+}
+
+export interface MaterialsInvoice {
+  invoiceId: string;
+  workOrderId?: string | null;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string | null;
+  city: string;
+  issueDate: string;
+  dueDate: string;
+  status: 'draft' | 'sent' | 'paid';
+  currencySymbol: string;
+  items: MaterialsInvoiceItem[];
+  subtotal: number;
+  taxPercent: number;
+  taxAmount: number;
+  deliveryFee: number;
+  grandTotal: number;
+  notes?: string;
+  whatsappStatus?: 'sent' | 'sandbox' | 'failed' | 'not_sent';
+  waMeLink?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerFeedback {
+  id: string;
+  workOrderId: string;
+  customerName: string;
+  city: string;
+  projectTitle: string;
+  gardenerId?: string | null;
+  gardenerName: string;
+  rating: 1 | 2 | 3 | 4 | 5;
+  wouldRecommend: boolean;
+  onTimeDelivery: boolean;
+  headline: string;
+  comment: string;
+  featured: boolean;
+  createdAt: string;
+}
+
+export interface OwnerNotification {
+  id: string;
+  type: 'new_work_order' | 'email_dispatched' | 'procurement_update' | 'feedback_received';
+  title: string;
+  body: string;
+  relatedOrderId?: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface OwnerSalesMetrics {
+  totalOrders: number;
+  openOrders: number;
+  completedOrders: number;
+  totalRevenue: number;
+  tokenCollected: number;
+  pendingBalance: number;
+  materialSpend: number;
+  gardenerPayrollCommitment: number;
+  grossProfit: number;
+  grossMarginPercent: number;
+  activeWholesalers: number;
+  spendByCategory: Array<{ category: string; label: string; amount: number }>;
+  monthlySeries: Array<{ month: string; revenue: number; cost: number }>;
+}
+
+export interface OwnerFeedbackStats {
+  totalReviews: number;
+  averageRating: number;
+  recommendPercent: number;
+  onTimePercent: number;
+  featuredCount: number;
+  distribution: Array<{ stars: number; count: number; percent: number }>;
+}
+
+export interface OwnerOverviewResponse {
+  gardeners: OwnerGardener[];
+  availability: GardenerAvailabilityEntry[];
+  contracts: NurseryContract[];
+  workOrders: OwnerWorkOrder[];
+  procurements: ProcurementOrder[];
+  invoices: MaterialsInvoice[];
+  feedback: CustomerFeedback[];
+  notifications: OwnerNotification[];
+  unreadNotifications: number;
+  salesMetrics: OwnerSalesMetrics;
+  feedbackStats: OwnerFeedbackStats;
+  emailConfigured: boolean;
+  ownerEmail: string;
+}
 
