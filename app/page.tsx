@@ -33,6 +33,7 @@ import { WhatsAppHubModal } from '@/components/WhatsAppHubModal';
 import { DesignPassModal } from '@/components/DesignPassModal';
 import { CustomerFeedbackModal } from '@/components/CustomerFeedbackModal';
 import OwnerConsole from '@/components/OwnerConsole';
+import GardenerConsole from '@/components/GardenerConsole';
 import {
   CUSTOMER_GUIDED_EXAMPLES,
   CUSTOMER_KEYWORDS,
@@ -294,6 +295,7 @@ export default function AiScapePage() {
   const [whatsAppHubOpen, setWhatsAppHubOpen] = useState(false);
   const [emailNudgeDismissed, setEmailNudgeDismissed] = useState(false);
   const [ownerPreviewCustomerStudio, setOwnerPreviewCustomerStudio] = useState(false);
+  const [gardenerPreviewCustomerStudio, setGardenerPreviewCustomerStudio] = useState(false);
 
   // Customer refundable Design Pass, modification tracker & post-work feedback state
   const [designPasses, setDesignPasses] = useState<CustomerDesignPassView[]>([]);
@@ -1745,6 +1747,55 @@ export default function AiScapePage() {
     );
   }
 
+  if (authUser?.role === 'gardener' && !gardenerPreviewCustomerStudio) {
+    return (
+      <>
+        <GardenerConsole
+          user={authUser}
+          onOpenCustomerStudio={() => setGardenerPreviewCustomerStudio(true)}
+          onOpenWhatsApp={() => setWhatsAppHubOpen(true)}
+          onOpenAccount={() => setAccountDrawerOpen(true)}
+          onLogout={() => void handleLogout()}
+        />
+
+        {loginModalOpen && (
+          <PhoneLoginModal
+            deployment={deployment}
+            mode={authMode}
+            smsProvider={smsProvider}
+            devTestOtpHint={devTestOtpHint}
+            testAccounts={testAccounts}
+            onClose={() => setLoginModalOpen(false)}
+            onAuthenticated={handleAuthenticated}
+          />
+        )}
+
+        {accountDrawerOpen && (
+          <AccountDrawerModal
+            user={authUser}
+            deployment={deployment}
+            authMode={authMode}
+            onClose={() => setAccountDrawerOpen(false)}
+            onUserUpdated={handleUserUpdated}
+            onLogout={() => void handleLogout()}
+            onOpenWhatsApp={() => {
+              setAccountDrawerOpen(false);
+              setWhatsAppHubOpen(true);
+            }}
+          />
+        )}
+
+        {whatsAppHubOpen && (
+          <WhatsAppHubModal
+            user={authUser}
+            onClose={() => setWhatsAppHubOpen(false)}
+            onMessageSent={handleWhatsAppMessageSent}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F6F4EE]">
       {/* Hidden File Input (Single Upload Entry at Top-Right) */}
@@ -1779,6 +1830,28 @@ export default function AiScapePage() {
 
         {/* Zone 2: Primary Navigation Actions */}
         <nav className="flex items-center gap-1 sm:gap-2">
+          {(authUser?.role === 'owner' && ownerPreviewCustomerStudio) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setOwnerPreviewCustomerStudio(false)}
+              className="whitespace-nowrap shrink-0"
+            >
+              Back to Owner Console
+            </Button>
+          )}
+          {(authUser?.role === 'gardener' && gardenerPreviewCustomerStudio) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setGardenerPreviewCustomerStudio(false)}
+              className="whitespace-nowrap shrink-0"
+            >
+              Back to Gardener App
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"

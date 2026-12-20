@@ -569,6 +569,55 @@ export interface JobCallSheet {
   dispatchedAt: string;
 }
 
+export type GardenerJobStage =
+  | 'assigned'
+  | 'procurement_requested'
+  | 'picked_up_loaded'
+  | 'in_transit'
+  | 'at_site'
+  | 'awaiting_otp'
+  | 'completed';
+
+export interface GardenerPorterVanInfo {
+  vehicleType: 'Porter Mini Truck' | 'Tata Ace' | '3-Wheeler Tempo' | 'SUV / Van';
+  vehicleNumber: string;
+  driverName: string;
+  driverPhone: string;
+  nurseryPickupLocation: string;
+  loadingNotes?: string;
+  loadedAt?: string;
+}
+
+export interface GardenerSpecialItemRequest {
+  id: string;
+  item: string;
+  category:
+    | 'plants'
+    | 'pots'
+    | 'potting_soil'
+    | 'compost'
+    | 'fertilizers'
+    | 'artificial_grass'
+    | 'decor'
+    | 'lighting';
+  quantity: number;
+  reason: string;
+  urgency: 'normal' | 'urgent';
+  status: 'pending' | 'approved' | 'procured';
+  requestedAt: string;
+  requestedBy: string;
+}
+
+export interface GardenerCompletionProof {
+  id: string;
+  mediaType: 'image' | 'video';
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+  caption?: string;
+  capturedAt: string;
+}
+
 export interface OwnerWorkOrder {
   orderId: string;
   source: 'customer_studio' | 'manual';
@@ -586,6 +635,8 @@ export interface OwnerWorkOrder {
   optionTitle: string;
   styleLabel: string;
   scale: ProjectScale;
+  beforeImageUrl?: string;
+  afterImageUrl?: string;
   customerName: string;
   customerPhone: string;
   customerEmail?: string | null;
@@ -603,6 +654,30 @@ export interface OwnerWorkOrder {
   callSheet?: JobCallSheet | null;
   procurementOrderIds: string[];
   notificationRead: boolean;
+  gardenerProgress?: GardenerJobStage;
+  checkedItemKeys?: string[];
+  porterVan?: GardenerPorterVanInfo | null;
+  specialItemRequests?: GardenerSpecialItemRequest[];
+  completionProofs?: GardenerCompletionProof[];
+  completionOtpSentAt?: string | null;
+  completionOtpVerified?: boolean;
+  completionOtpVerifiedAt?: string | null;
+  handoverCareNotes?: string | null;
+}
+
+export interface GardenerWorkspaceResponse {
+  gardener: OwnerGardener | null;
+  workOrders: OwnerWorkOrder[];
+  availability: GardenerAvailabilityEntry[];
+  deployment: DeploymentStage;
+  smsConfigured: boolean;
+  stats: {
+    assignedCount: number;
+    activeTodayCount: number;
+    proofsUploadedCount: number;
+    completedCount: number;
+    estimatedTotalPayout: number;
+  };
 }
 
 export interface ProcurementLineItem {
@@ -707,7 +782,13 @@ export interface CustomerFeedback {
 
 export interface OwnerNotification {
   id: string;
-  type: 'new_work_order' | 'email_dispatched' | 'procurement_update' | 'feedback_received';
+  type:
+    | 'new_work_order'
+    | 'email_dispatched'
+    | 'procurement_update'
+    | 'feedback_received'
+    | 'gardener_procurement_request'
+    | 'work_completed_otp';
   title: string;
   body: string;
   relatedOrderId?: string;

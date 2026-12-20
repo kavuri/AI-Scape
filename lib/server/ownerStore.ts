@@ -4,7 +4,12 @@ import type {
   CustomerFeedback,
   DispatchedWorkOrder,
   GardenerAvailabilityEntry,
+  GardenerCompletionProof,
+  GardenerJobStage,
   GardenerPaymentTerms,
+  GardenerPorterVanInfo,
+  GardenerSpecialItemRequest,
+  GardenerWorkspaceResponse,
   JobCallSheet,
   MaterialInvoiceCategory,
   MaterialsInvoice,
@@ -312,6 +317,87 @@ function createInitialSeedState(): OwnerServerState {
 
   const workOrders: OwnerWorkOrder[] = [
     {
+      orderId: 'WO-2026-2045',
+      source: 'customer_studio',
+      status: 'Assigned — Call Sheet Sent',
+      createdAt: dMinus4,
+      deadlineDate: today,
+      preferredSlot: 'Morning (9:00 AM – 12:00 PM)',
+      city: 'Bengaluru, India',
+      optionTitle: 'Tropical Lush Balcony Makeover',
+      styleLabel: 'Tropical Sanctuary',
+      scale: 'medium',
+      beforeImageUrl: '/images/sample_balcony_before_1796476649148.jpg',
+      afterImageUrl: '/images/style_tropical_lush_1796476650431.jpg',
+      customerName: 'Priya Sharma',
+      customerPhone: '+919000000003',
+      customerEmail: 'priya.sharma@example.com',
+      siteAddress: 'Flat 304, Banyan Crest Apartments, 12th Main, Indiranagar, Bengaluru 560038',
+      specialNotes:
+        'Please pick pet-safe palms only. Service lift works till 11:30 AM. Customer asked for 2 extra clay drip saucers and warm fairy string lights along the railing.',
+      paymentMethod: 'UPI',
+      currencyCode: 'INR',
+      currencySymbol: '₹',
+      items: [
+        { item: 'Areca Palm (4 ft, Pet-Safe)', category: 'plant', placement: 'floor', quantity: 4, unitPrice: 720, totalPrice: 2880 },
+        { item: 'Parlor Palm & Calathea Trio', category: 'plant', placement: 'floor', quantity: 3, unitPrice: 540, totalPrice: 1620 },
+        { item: 'Hanging Golden Pothos', category: 'plant', placement: 'hanging', quantity: 4, unitPrice: 360, totalPrice: 1440 },
+        { item: 'Matte Terracotta Planter (14")', category: 'planter', placement: 'floor', quantity: 4, unitPrice: 850, totalPrice: 3400 },
+        { item: 'Powder-Coated Railing Planters', category: 'planter', placement: 'railing', quantity: 4, unitPrice: 580, totalPrice: 2320 },
+        { item: 'Rich Potting Soil Mix (25 kg)', category: 'soil_care', placement: 'general', quantity: 3, unitPrice: 450, totalPrice: 1350 },
+        { item: 'Organic Vermicompost (10 kg)', category: 'soil_care', placement: 'general', quantity: 2, unitPrice: 300, totalPrice: 600 },
+        { item: 'Warm LED Railing String Lights (10m)', category: 'decor', placement: 'railing', quantity: 2, unitPrice: 680, totalPrice: 1360 },
+        { item: 'Setup & Installation Labor', category: 'labor', placement: 'general', quantity: 1, unitPrice: 2800, totalPrice: 2800 },
+      ],
+      totalAmount: 17770,
+      tokenPaid: 3554,
+      balanceOnCompletion: 14216,
+      assignedGardenerId: 'grd_ravi_01',
+      assignedGardenerName: 'Ravi Kumar',
+      callSheet: {
+        callSheetId: 'CS-2026-2045',
+        orderId: 'WO-2026-2045',
+        gardenerId: 'grd_ravi_01',
+        gardenerName: 'Ravi Kumar',
+        gardenerPhone: '+919000000002',
+        projectTitle: 'Tropical Lush Balcony Makeover',
+        scale: 'medium',
+        customerName: 'Priya Sharma',
+        customerPhone: '+919000000003',
+        siteAddress: 'Flat 304, Banyan Crest Apartments, 12th Main, Indiranagar, Bengaluru 560038',
+        deadlineDate: today,
+        visitSlot: 'Morning (9:00 AM – 12:00 PM)',
+        checklist: [
+          'Collect plants & terracotta planters from Lalbagh Green Wholesale Nursery before 8:00 AM',
+          'Secure tall Areca Palms upright inside the Porter van with jute straps',
+          'Confirm service lift booking with building guard on arrival',
+          'Test railing brackets & warm LED string lights before asking customer for OTP',
+        ],
+        materialsSummary: [
+          { item: 'Areca Palm (4 ft, Pet-Safe)', category: 'plant', quantity: 4 },
+          { item: 'Parlor Palm & Calathea Trio', category: 'plant', quantity: 3 },
+          { item: 'Hanging Golden Pothos', category: 'plant', quantity: 4 },
+          { item: 'Matte Terracotta Planter (14")', category: 'planter', quantity: 4 },
+          { item: 'Powder-Coated Railing Planters', category: 'planter', quantity: 4 },
+        ],
+        supervisorNotes: 'Fetch 2 extra terracotta drip saucers if available at nursery; customer confirmed pet-safe only.',
+        estimatedPayout: 1850,
+        whatsappStatus: 'sandbox',
+        dispatchedAt: dMinus4,
+      },
+      procurementOrderIds: [],
+      notificationRead: true,
+      gardenerProgress: 'assigned',
+      checkedItemKeys: [],
+      porterVan: null,
+      specialItemRequests: [],
+      completionProofs: [],
+      completionOtpSentAt: null,
+      completionOtpVerified: false,
+      completionOtpVerifiedAt: null,
+      handoverCareNotes: null,
+    },
+    {
       orderId: 'WO-2026-2041',
       source: 'customer_studio',
       status: 'New — Unassigned',
@@ -322,6 +408,8 @@ function createInitialSeedState(): OwnerServerState {
       optionTitle: 'Lush Tropical Balcony Sanctuary',
       styleLabel: 'Tropical Thick Foliage',
       scale: 'medium',
+      beforeImageUrl: '/images/sample_balcony_before_1796476649148.jpg',
+      afterImageUrl: '/images/style_tropical_lush_1796476650431.jpg',
       customerName: 'Priya Sharma',
       customerPhone: '+919000000003',
       customerEmail: null,
@@ -360,6 +448,8 @@ function createInitialSeedState(): OwnerServerState {
       optionTitle: 'Courtyard Turf & Ceramic Border',
       styleLabel: 'Minimalist Courtyard',
       scale: 'large',
+      beforeImageUrl: '/images/sample_courtyard_before_1796476650586.jpg',
+      afterImageUrl: '/images/style_zen_minimal_1796476650435.jpg',
       customerName: 'Ananya Kulkarni',
       customerPhone: '+919845099881',
       customerEmail: 'ananya.k@example.com',
@@ -422,6 +512,8 @@ function createInitialSeedState(): OwnerServerState {
       optionTitle: 'Terracotta Railing Herb Garden',
       styleLabel: 'Warm Earthy Railing',
       scale: 'small',
+      beforeImageUrl: '/images/sample_balcony_before_1796476649148.jpg',
+      afterImageUrl: '/images/style_arid_modern_1796476650157.jpg',
       customerName: 'Vikram Menon',
       customerPhone: '+919880011223',
       customerEmail: 'vikram.menon@example.com',
@@ -871,6 +963,8 @@ export function ingestCustomerWorkOrderForOwner(
     optionTitle: order.optionTitle,
     styleLabel: order.styleLabel,
     scale,
+    beforeImageUrl: order.beforeImageUrl,
+    afterImageUrl: order.afterImageUrl,
     customerName: order.customerName,
     customerPhone: order.customerPhone,
     customerEmail: customerEmail ?? null,
@@ -1499,4 +1593,314 @@ export function getBookableSlotsForCustomer(params: {
 
   return results;
 }
+
+// =============================================================================
+// Gardener Field Operations Helpers
+// =============================================================================
+
+export function getGardenerProfileByAccount(
+  accountId: string,
+  allowOwnerFallback = false
+): OwnerGardener | null {
+  const state = getOwnerState();
+  const match = state.gardeners.find((g) => g.accountId === accountId);
+  if (match) return match;
+  if (allowOwnerFallback) {
+    return state.gardeners[0] ?? null;
+  }
+  return null;
+}
+
+export function getAuthorizedGardenerOrder(params: {
+  orderId: string;
+  accountId: string;
+  isOwner: boolean;
+}): { ok: true; order: OwnerWorkOrder; gardener: OwnerGardener | null } | { ok: false; error: string; status: number } {
+  const state = getOwnerState();
+  const order = state.workOrders.find((w) => w.orderId === params.orderId);
+  if (!order) {
+    return { ok: false, error: 'Work order not found.', status: 404 };
+  }
+  const gardener = getGardenerProfileByAccount(params.accountId, params.isOwner);
+  if (!params.isOwner && (!gardener || order.assignedGardenerId !== gardener.id)) {
+    return {
+      ok: false,
+      error: 'You can only view and update work orders assigned to you.',
+      status: 403,
+    };
+  }
+  return { ok: true, order, gardener };
+}
+
+export function getGardenerWorkspaceSnapshot(params: {
+  accountId: string;
+  isOwner: boolean;
+  deployment: 'dev' | 'uat' | 'prod';
+  smsConfigured: boolean;
+}): GardenerWorkspaceResponse {
+  const state = getOwnerState();
+  const gardener = getGardenerProfileByAccount(params.accountId, params.isOwner);
+  const today = new Date().toISOString().split('T')[0];
+
+  const workOrders = gardener
+    ? state.workOrders
+        .filter((w) => w.assignedGardenerId === gardener.id)
+        .sort((a, b) => {
+          const aDone = a.status === 'Completed' ? 1 : 0;
+          const bDone = b.status === 'Completed' ? 1 : 0;
+          if (aDone !== bDone) return aDone - bDone;
+          return a.deadlineDate.localeCompare(b.deadlineDate);
+        })
+    : [];
+
+  const availability = gardener
+    ? state.availability
+        .filter((a) => a.gardenerId === gardener.id && a.date >= today)
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .slice(0, 14)
+    : [];
+
+  return {
+    gardener,
+    workOrders,
+    availability,
+    deployment: params.deployment,
+    smsConfigured: params.smsConfigured,
+    stats: {
+      assignedCount: workOrders.filter((w) => w.status !== 'Completed' && w.status !== 'Cancelled').length,
+      activeTodayCount: workOrders.filter((w) => w.deadlineDate === today && w.status !== 'Completed').length,
+      proofsUploadedCount: workOrders.reduce((sum, w) => sum + (w.completionProofs?.length ?? 0), 0),
+      completedCount: workOrders.filter((w) => w.status === 'Completed').length,
+      estimatedTotalPayout: workOrders.reduce(
+        (sum, w) => sum + (w.callSheet?.estimatedPayout ?? Math.round(w.totalAmount * 0.12)),
+        0
+      ),
+    },
+  };
+}
+
+export function updateGardenerJobProgress(params: {
+  orderId: string;
+  accountId: string;
+  isOwner: boolean;
+  stage?: Exclude<GardenerJobStage, 'completed'>;
+  checkedItemKeys?: string[];
+  porterVan?: GardenerPorterVanInfo | null;
+  handoverCareNotes?: string | null;
+}): { ok: true; order: OwnerWorkOrder } | { ok: false; error: string; status: number } {
+  const auth = getAuthorizedGardenerOrder({
+    orderId: params.orderId,
+    accountId: params.accountId,
+    isOwner: params.isOwner,
+  });
+  if (!auth.ok) return auth;
+
+  const { order } = auth;
+  if (order.status === 'Completed') {
+    return { ok: false, error: 'Completed orders are locked and cannot be edited.', status: 400 };
+  }
+
+  if (Array.isArray(params.checkedItemKeys)) {
+    order.checkedItemKeys = Array.from(
+      new Set(params.checkedItemKeys.filter((k) => typeof k === 'string').slice(0, 60))
+    );
+  }
+
+  if (params.porterVan !== undefined) {
+    order.porterVan = params.porterVan
+      ? {
+          vehicleType: params.porterVan.vehicleType,
+          vehicleNumber: params.porterVan.vehicleNumber.trim().slice(0, 24).toUpperCase(),
+          driverName: params.porterVan.driverName.trim().slice(0, 80),
+          driverPhone: params.porterVan.driverPhone.trim().slice(0, 24),
+          nurseryPickupLocation: params.porterVan.nurseryPickupLocation.trim().slice(0, 140),
+          loadingNotes: params.porterVan.loadingNotes?.trim().slice(0, 300) || undefined,
+          loadedAt: params.porterVan.loadedAt || new Date().toISOString(),
+        }
+      : null;
+  }
+
+  if (params.handoverCareNotes !== undefined) {
+    order.handoverCareNotes = params.handoverCareNotes
+      ? params.handoverCareNotes.trim().slice(0, 600)
+      : null;
+  }
+
+  if (params.stage) {
+    order.gardenerProgress = params.stage;
+    if (params.stage === 'in_transit' || params.stage === 'at_site' || params.stage === 'picked_up_loaded') {
+      order.status = 'Site Visit Scheduled';
+    } else if (params.stage === 'procurement_requested') {
+      order.status = 'Procurement In Progress';
+    }
+  }
+
+  return { ok: true, order };
+}
+
+export function addGardenerSpecialItemRequest(params: {
+  orderId: string;
+  accountId: string;
+  isOwner: boolean;
+  item: string;
+  category: GardenerSpecialItemRequest['category'];
+  quantity: number;
+  reason: string;
+  urgency: 'normal' | 'urgent';
+  requestedByName: string;
+}):
+  | { ok: true; request: GardenerSpecialItemRequest; order: OwnerWorkOrder }
+  | { ok: false; error: string; status: number } {
+  const auth = getAuthorizedGardenerOrder({
+    orderId: params.orderId,
+    accountId: params.accountId,
+    isOwner: params.isOwner,
+  });
+  if (!auth.ok) return auth;
+
+  const { order } = auth;
+  const cleanItem = params.item.trim().slice(0, 120);
+  if (!cleanItem) {
+    return { ok: false, error: 'Please specify the item name to procure.', status: 400 };
+  }
+
+  const reqRecord: GardenerSpecialItemRequest = {
+    id: `REQ-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+    item: cleanItem,
+    category: params.category,
+    quantity: Math.max(1, Math.min(200, Math.round(Number(params.quantity) || 1))),
+    reason: params.reason.trim().slice(0, 300) || 'Requested based on customer site notes',
+    urgency: params.urgency === 'urgent' ? 'urgent' : 'normal',
+    status: 'pending',
+    requestedAt: new Date().toISOString(),
+    requestedBy: params.requestedByName.trim().slice(0, 80) || 'Gardener',
+  };
+
+  if (!Array.isArray(order.specialItemRequests)) {
+    order.specialItemRequests = [];
+  }
+  order.specialItemRequests.unshift(reqRecord);
+
+  if (order.status !== 'Completed') {
+    order.gardenerProgress = 'procurement_requested';
+    order.status = 'Procurement In Progress';
+  }
+
+  getOwnerState().notifications.unshift({
+    id: `notif_${crypto.randomBytes(5).toString('hex')}`,
+    type: 'gardener_procurement_request',
+    title: `Procurement request on ${order.orderId} (${reqRecord.urgency})`,
+    body: `${reqRecord.requestedBy} requested ${reqRecord.quantity}× ${reqRecord.item} (${reqRecord.category.replace('_', ' ')}). Reason: ${reqRecord.reason}`,
+    relatedOrderId: order.orderId,
+    read: false,
+    createdAt: new Date().toISOString(),
+  });
+
+  return { ok: true, request: reqRecord, order };
+}
+
+export function addGardenerCompletionProof(params: {
+  orderId: string;
+  accountId: string;
+  isOwner: boolean;
+  proof: Omit<GardenerCompletionProof, 'id' | 'capturedAt'>;
+}):
+  | { ok: true; proof: GardenerCompletionProof; order: OwnerWorkOrder }
+  | { ok: false; error: string; status: number } {
+  const auth = getAuthorizedGardenerOrder({
+    orderId: params.orderId,
+    accountId: params.accountId,
+    isOwner: params.isOwner,
+  });
+  if (!auth.ok) return auth;
+
+  const { order } = auth;
+  if (order.status === 'Completed') {
+    return { ok: false, error: 'Order is already completed and locked.', status: 400 };
+  }
+
+  const proofs = Array.isArray(order.completionProofs) ? order.completionProofs : [];
+  if (proofs.length >= 12) {
+    return { ok: false, error: 'Maximum of 12 completion photos/videos per order reached.', status: 400 };
+  }
+
+  const record: GardenerCompletionProof = {
+    ...params.proof,
+    id: `PRF-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+    capturedAt: new Date().toISOString(),
+  };
+  proofs.unshift(record);
+  order.completionProofs = proofs;
+
+  if (!order.gardenerProgress || order.gardenerProgress === 'at_site' || order.gardenerProgress === 'in_transit' || order.gardenerProgress === 'picked_up_loaded' || order.gardenerProgress === 'assigned') {
+    order.gardenerProgress = 'awaiting_otp';
+  }
+
+  return { ok: true, proof: record, order };
+}
+
+export function removeGardenerCompletionProof(params: {
+  orderId: string;
+  proofId: string;
+  accountId: string;
+  isOwner: boolean;
+}): { ok: true; order: OwnerWorkOrder } | { ok: false; error: string; status: number } {
+  const auth = getAuthorizedGardenerOrder({
+    orderId: params.orderId,
+    accountId: params.accountId,
+    isOwner: params.isOwner,
+  });
+  if (!auth.ok) return auth;
+
+  const { order } = auth;
+  if (order.status === 'Completed') {
+    return { ok: false, error: 'Cannot delete proof after customer OTP completion.', status: 400 };
+  }
+
+  order.completionProofs = (order.completionProofs || []).filter(
+    (p) => p.id !== params.proofId
+  );
+  return { ok: true, order };
+}
+
+export function markOrderCompletedViaOtp(params: {
+  orderId: string;
+  verifiedAt: string;
+  handoverCareNotes?: string | null;
+}): OwnerWorkOrder | null {
+  const state = getOwnerState();
+  const order = state.workOrders.find((w) => w.orderId === params.orderId);
+  if (!order) return null;
+
+  const wasAlreadyCompleted = order.status === 'Completed';
+  order.status = 'Completed';
+  order.gardenerProgress = 'completed';
+  order.completionOtpVerified = true;
+  order.completionOtpVerifiedAt = params.verifiedAt;
+  order.balanceOnCompletion = 0;
+  if (params.handoverCareNotes?.trim()) {
+    order.handoverCareNotes = params.handoverCareNotes.trim().slice(0, 600);
+  }
+
+  if (!wasAlreadyCompleted && order.assignedGardenerId) {
+    const gardener = state.gardeners.find((g) => g.id === order.assignedGardenerId);
+    if (gardener) {
+      gardener.completedJobs += 1;
+      gardener.updatedAt = params.verifiedAt;
+    }
+  }
+
+  state.notifications.unshift({
+    id: `notif_${crypto.randomBytes(5).toString('hex')}`,
+    type: 'work_completed_otp',
+    title: `Work Completed & OTP Verified (${order.orderId})`,
+    body: `${order.assignedGardenerName || 'Gardener'} completed "${order.optionTitle}" for ${order.customerName}. Customer verified completion via OTP with ${order.completionProofs?.length ?? 0} proof file(s).`,
+    relatedOrderId: order.orderId,
+    read: false,
+    createdAt: params.verifiedAt,
+  });
+
+  return order;
+}
+
 
