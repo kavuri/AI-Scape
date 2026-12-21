@@ -548,7 +548,7 @@ service cloud.firestore {
         data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
         data.phone.matches('^\\+[1-9][0-9]{7,14}$') &&
         data.role is string && data.role.size() <= 16 &&
-        data.role in ['owner', 'gardener', 'customer'] &&
+        data.role in ['owner', 'gardener', 'customer', 'tech'] &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         isOptionalString(data, 'email', 160) &&
         data.emailVerified is bool &&
@@ -610,7 +610,7 @@ service cloud.firestore {
         isOptionalString(data, 'externalMessageId', 160) &&
         isOptionalString(data, 'relatedOrderId', 80) &&
         data.sentByRole is string && data.sentByRole.size() <= 16 &&
-        data.sentByRole in ['owner', 'gardener', 'customer', 'system'] &&
+        data.sentByRole in ['owner', 'gardener', 'customer', 'tech', 'system'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }

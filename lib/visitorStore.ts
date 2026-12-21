@@ -1894,7 +1894,7 @@ export async function saveAccountProfileToDb(
   user: {
     id: string;
     phone: string;
-    role: 'owner' | 'gardener' | 'customer';
+    role: 'owner' | 'gardener' | 'customer' | 'tech';
     name: string;
     email: string | null;
     emailVerified: boolean;
@@ -1982,7 +1982,7 @@ export async function saveWhatsAppMessageToDb(
     mode: 'live' | 'sandbox';
     externalMessageId?: string;
     relatedOrderId?: string;
-    sentByRole: 'owner' | 'gardener' | 'customer' | 'system';
+    sentByRole: 'owner' | 'gardener' | 'customer' | 'tech' | 'system';
   }
 ): Promise<void> {
   if (!VISITOR_ID_REGEX.test(visitorId) || !message.id) return;

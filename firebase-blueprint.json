@@ -881,7 +881,7 @@
         "role": {
           "type": "string",
           "description": "Server-assigned persona role.",
-          "enum": ["owner", "gardener", "customer"],
+          "enum": ["owner", "gardener", "customer", "tech"],
           "maxLength": 16
         },
         "name": {
@@ -1011,7 +1011,7 @@
         "sentByRole": {
           "type": "string",
           "description": "Role of the sender.",
-          "enum": ["owner", "gardener", "customer", "system"],
+          "enum": ["owner", "gardener", "customer", "tech", "system"],
           "maxLength": 16
         },
         "createdAt": {

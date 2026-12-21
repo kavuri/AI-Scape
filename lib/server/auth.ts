@@ -126,6 +126,13 @@ export const DEV_TEST_ACCOUNTS: DevTestAccountPreview[] = [
     phone: '+919000000003',
     description: 'Homeowner account with design studio, bookings, and invoice email prompt.',
   },
+  {
+    role: 'tech',
+    label: 'Tech User',
+    name: 'Vikram Rao',
+    phone: '+919000000004',
+    description: 'Technology admin account for polite nursery catalog scraping and availability DB.',
+  },
 ];
 
 interface StoredOtpChallenge {
@@ -193,6 +200,18 @@ function getAuthState(): ServerAuthMemoryState {
         email: null, // Intentionally blank to trigger the invoice email nudge
         emailVerified: false,
         whatsappOptIn: true,
+        createdAt: now,
+        updatedAt: now,
+        lastLoginAt: now,
+      },
+      {
+        id: 'acct_tech_01',
+        phone: '+919000000004',
+        role: 'tech',
+        name: 'Vikram Rao',
+        email: 'tech@aiscape.example',
+        emailVerified: true,
+        whatsappOptIn: false,
         createdAt: now,
         updatedAt: now,
         lastLoginAt: now,
@@ -667,7 +686,10 @@ export function verifySignedSessionToken(token: string): SessionTokenPayload | n
       !parsed ||
       typeof parsed.sub !== 'string' ||
       typeof parsed.phone !== 'string' ||
-      (parsed.role !== 'owner' && parsed.role !== 'gardener' && parsed.role !== 'customer') ||
+      (parsed.role !== 'owner' &&
+        parsed.role !== 'gardener' &&
+        parsed.role !== 'customer' &&
+        parsed.role !== 'tech') ||
       typeof parsed.exp !== 'number'
     ) {
       return null;
@@ -722,13 +744,17 @@ export function getAuthenticatedUser(req: Request): AuthenticatedUser | null {
         ? 'Arjun Nair'
         : verified.role === 'gardener'
           ? 'Ravi Kumar'
-          : `Customer ${verified.phone.slice(-4)}`,
+          : verified.role === 'tech'
+            ? 'Vikram Rao'
+            : `Customer ${verified.phone.slice(-4)}`,
     email:
       verified.role === 'owner'
         ? 'owner@aiscape.example'
         : verified.role === 'gardener'
           ? 'ravi.gardener@aiscape.example'
-          : null,
+          : verified.role === 'tech'
+            ? 'tech@aiscape.example'
+            : null,
     emailVerified: verified.role !== 'customer',
     whatsappOptIn: true,
     createdAt: isoNow,

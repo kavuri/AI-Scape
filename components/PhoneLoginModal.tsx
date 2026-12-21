@@ -5,6 +5,7 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  Cpu,
   KeyRound,
   Loader2,
   Phone,
@@ -36,6 +37,7 @@ const ROLE_ICONS: Record<UserRole, typeof User> = {
   owner: ShieldCheck,
   gardener: Sprout,
   customer: User,
+  tech: Cpu,
 };
 
 export function PhoneLoginModal({

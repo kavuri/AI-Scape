@@ -332,7 +332,7 @@ export interface PersistedSelectedDesign {
   updatedAtMs: number;
 }
 
-export type UserRole = 'owner' | 'gardener' | 'customer';
+export type UserRole = 'owner' | 'gardener' | 'customer' | 'tech';
 
 export interface AuthenticatedUser {
   id: string;
@@ -930,4 +930,150 @@ export interface OwnerOverviewResponse {
   offerStats: OwnerOfferStats;
   emailConfigured: boolean;
   ownerEmail: string;
+}
+
+// =============================================================================
+// Technology Persona — Polite Nursery Catalog Scraper & Availability Database
+// =============================================================================
+
+export type CatalogItemCategory =
+  | 'plant'
+  | 'pot'
+  | 'soil_mix'
+  | 'compost'
+  | 'fertilizer'
+  | 'seed'
+  | 'tool'
+  | 'decor'
+  | 'other';
+
+export type CatalogAvailabilityStatus =
+  | 'In Stock'
+  | 'Low Stock'
+  | 'Out of Stock'
+  | 'Pre-Order'
+  | 'Unknown';
+
+export interface CatalogCareTip {
+  topic: string;
+  guidance: string;
+}
+
+export interface CatalogBenefit {
+  title: string;
+  detail: string;
+}
+
+export interface CatalogFaq {
+  question: string;
+  answer: string;
+}
+
+export type VendorDataSourceType = 'scraped' | 'vendor_direct' | 'manual';
+
+export interface VendorStore {
+  id: string;
+  name: string;
+  domain: string;
+  websiteUrl: string;
+  dataSourceType: VendorDataSourceType;
+  isActive: boolean;
+  isPreferred: boolean;
+  city?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  paymentTerms?: string;
+  deliverySlaDays?: number;
+  linkedContractId?: string | null;
+  crawlEnabled: boolean;
+  maxPagesPerCrawl: number;
+  directFeedEndpoint?: string;
+  notes?: string;
+  lastSyncedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VendorStoreWithStats extends VendorStore {
+  itemCount: number;
+  inStockCount: number;
+  outOfStockCount: number;
+  scrapedCount: number;
+  directCount: number;
+}
+
+export interface ScrapedPlantCatalogItem {
+  id: string;
+  vendorStoreId: string;
+  vendorStoreName: string;
+  dataOrigin: VendorDataSourceType;
+  sourceUrl: string;
+  sourceDomain: string;
+  productName: string;
+  botanicalName?: string;
+  category: CatalogItemCategory;
+  breadcrumbs: string[];
+  price: number | null;
+  mrp?: number | null;
+  currency: string;
+  potOrBagSize?: string;
+  availability: CatalogAvailabilityStatus;
+  imageUrl?: string;
+  features: string[];
+  description: string;
+  benefits: CatalogBenefit[];
+  careTips: CatalogCareTip[];
+  idealSoilMix?: string;
+  faqs: CatalogFaq[];
+  extractionMethod: 'json_ld' | 'dom_structured' | 'gemini_ai' | 'seed' | 'vendor_feed';
+  scrapedAt: string;
+  updatedAt: string;
+}
+
+export interface ScraperRunLog {
+  id: string;
+  vendorStoreId?: string;
+  vendorStoreName?: string;
+  url: string;
+  domain: string;
+  status: 'success' | 'blocked_robots' | 'skipped_irrelevant' | 'error';
+  httpStatus?: number;
+  delayAppliedMs: number;
+  proxyUsed: string;
+  robotsAllowed: boolean;
+  extractionMethod?: ScrapedPlantCatalogItem['extractionMethod'];
+  productId?: string;
+  productName?: string;
+  message: string;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface ScraperSettings {
+  minDelayMs: number;
+  maxDelayMs: number;
+  respectRobotsTxt: boolean;
+  useAiParser: boolean;
+  proxyRotationMode: 'round_robin' | 'random';
+  proxyUrls: string[];
+}
+
+export interface TechWorkspaceResponse {
+  vendorStores: VendorStoreWithStats[];
+  catalog: ScrapedPlantCatalogItem[];
+  logs: ScraperRunLog[];
+  settings: Omit<ScraperSettings, 'proxyUrls'> & {
+    proxyCount: number;
+    maskedProxies: string[];
+    envProxyCount: number;
+  };
+  stats: {
+    totalItems: number;
+    inStockCount: number;
+    outOfStockCount: number;
+    uniqueDomains: number;
+    activeVendorStores: number;
+    lastScrapedAt: string | null;
+  };
+  geminiConfigured: boolean;
 }

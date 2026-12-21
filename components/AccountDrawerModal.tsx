@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Cpu,
   Loader2,
   LogOut,
   Mail,
@@ -46,6 +47,11 @@ const ROLE_META: Record<
     label: 'Customer',
     summary: 'Customer access · Designs spaces, books setups, receives WhatsApp updates and email invoices.',
     icon: User,
+  },
+  tech: {
+    label: 'Tech User',
+    summary: 'Technology access · Runs polite nursery catalog scrapes, manages proxy rotation, and maintains the plant availability table.',
+    icon: Cpu,
   },
 };
 

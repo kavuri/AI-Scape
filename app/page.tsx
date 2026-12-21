@@ -34,6 +34,7 @@ import { DesignPassModal } from '@/components/DesignPassModal';
 import { CustomerFeedbackModal } from '@/components/CustomerFeedbackModal';
 import OwnerConsole from '@/components/OwnerConsole';
 import GardenerConsole from '@/components/GardenerConsole';
+import TechConsole from '@/components/TechConsole';
 import {
   CUSTOMER_GUIDED_EXAMPLES,
   CUSTOMER_KEYWORDS,
@@ -296,6 +297,7 @@ export default function AiScapePage() {
   const [emailNudgeDismissed, setEmailNudgeDismissed] = useState(false);
   const [ownerPreviewCustomerStudio, setOwnerPreviewCustomerStudio] = useState(false);
   const [gardenerPreviewCustomerStudio, setGardenerPreviewCustomerStudio] = useState(false);
+  const [techPreviewCustomerStudio, setTechPreviewCustomerStudio] = useState(false);
 
   // Customer refundable Design Pass, modification tracker & post-work feedback state
   const [designPasses, setDesignPasses] = useState<CustomerDesignPassView[]>([]);
@@ -1796,6 +1798,55 @@ export default function AiScapePage() {
     );
   }
 
+  if (authUser?.role === 'tech' && !techPreviewCustomerStudio) {
+    return (
+      <>
+        <TechConsole
+          user={authUser}
+          onOpenCustomerStudio={() => setTechPreviewCustomerStudio(true)}
+          onOpenWhatsApp={() => setWhatsAppHubOpen(true)}
+          onOpenAccount={() => setAccountDrawerOpen(true)}
+          onLogout={() => void handleLogout()}
+        />
+
+        {loginModalOpen && (
+          <PhoneLoginModal
+            deployment={deployment}
+            mode={authMode}
+            smsProvider={smsProvider}
+            devTestOtpHint={devTestOtpHint}
+            testAccounts={testAccounts}
+            onClose={() => setLoginModalOpen(false)}
+            onAuthenticated={handleAuthenticated}
+          />
+        )}
+
+        {accountDrawerOpen && (
+          <AccountDrawerModal
+            user={authUser}
+            deployment={deployment}
+            authMode={authMode}
+            onClose={() => setAccountDrawerOpen(false)}
+            onUserUpdated={handleUserUpdated}
+            onLogout={() => void handleLogout()}
+            onOpenWhatsApp={() => {
+              setAccountDrawerOpen(false);
+              setWhatsAppHubOpen(true);
+            }}
+          />
+        )}
+
+        {whatsAppHubOpen && (
+          <WhatsAppHubModal
+            user={authUser}
+            onClose={() => setWhatsAppHubOpen(false)}
+            onMessageSent={handleWhatsAppMessageSent}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F6F4EE]">
       {/* Hidden File Input (Single Upload Entry at Top-Right) */}
@@ -1850,6 +1901,17 @@ export default function AiScapePage() {
               className="whitespace-nowrap shrink-0"
             >
               Back to Gardener App
+            </Button>
+          )}
+          {(authUser?.role === 'tech' && techPreviewCustomerStudio) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setTechPreviewCustomerStudio(false)}
+              className="whitespace-nowrap shrink-0"
+            >
+              Back to Tech Console
             </Button>
           )}
           <Button
@@ -1965,8 +2027,8 @@ export default function AiScapePage() {
           />
         )}
 
-      {/* Subtle Persona Context Bar for Owner & Gardener */}
-      {authUser && (authUser.role === 'owner' || authUser.role === 'gardener') && (
+      {/* Subtle Persona Context Bar for Owner, Gardener & Tech */}
+      {authUser && (authUser.role === 'owner' || authUser.role === 'gardener' || authUser.role === 'tech') && (
         <div className="border-b border-[#D8E2DA] bg-[#F2F6F3] px-4 py-2 sm:px-6">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 text-xs text-[#1B3B2B]">
             <span>
@@ -1977,6 +2039,8 @@ export default function AiScapePage() {
               ({authUser.name} · {authUser.phone})
               {authUser.role === 'owner'
                 ? ' — previewing the customer-facing landscape studio.'
+                : authUser.role === 'tech'
+                ? ' — previewing the customer studio from your tech catalog account.'
                 : ' — gardener field portal workflows will plug directly into this authenticated session.'}
             </span>
             <div className="flex items-center gap-3 shrink-0">
@@ -1987,6 +2051,15 @@ export default function AiScapePage() {
                   className="rounded-md bg-[#1B3B2B] px-2.5 py-1 font-semibold text-white hover:bg-[#244E39] cursor-pointer whitespace-nowrap"
                 >
                   Back to Owner Console
+                </button>
+              )}
+              {authUser.role === 'tech' && (
+                <button
+                  type="button"
+                  onClick={() => setTechPreviewCustomerStudio(false)}
+                  className="rounded-md bg-[#1B3B2B] px-2.5 py-1 font-semibold text-white hover:bg-[#244E39] cursor-pointer whitespace-nowrap"
+                >
+                  Back to Tech Console
                 </button>
               )}
               <button

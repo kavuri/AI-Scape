@@ -15,6 +15,7 @@ import {
   MessageCircle,
   MessageSquareQuote,
   RefreshCw,
+  Store,
   Tag,
   UserCircle2,
   Users,
@@ -28,6 +29,7 @@ import OwnerGardenersView from './owner/OwnerGardenersView';
 import OwnerInvoicesView from './owner/OwnerInvoicesView';
 import OwnerOffersView from './owner/OwnerOffersView';
 import OwnerOrdersView from './owner/OwnerOrdersView';
+import OwnerVendorStoresView from './owner/OwnerVendorStoresView';
 import { formatINR, ownerApiFetch } from './owner/ownerUtils';
 
 type OwnerTab =
@@ -37,6 +39,7 @@ type OwnerTab =
   | 'gardeners'
   | 'calendar'
   | 'contracts'
+  | 'vendor_stores'
   | 'invoices'
   | 'feedback';
 
@@ -59,6 +62,7 @@ const NAV_ITEMS: Array<{
   { id: 'gardeners', label: 'Gardeners', icon: Users },
   { id: 'calendar', label: 'Availability', icon: CalendarDays },
   { id: 'contracts', label: 'Pre-Contracts', icon: Building2 },
+  { id: 'vendor_stores', label: 'Vendor Stores', icon: Store },
   { id: 'invoices', label: 'Materials Invoices', icon: FileText },
   { id: 'feedback', label: 'Feedback & Reviews', icon: MessageSquareQuote },
 ];
@@ -554,6 +558,13 @@ export default function OwnerConsole({
                 <OwnerContractsView
                   contracts={overview.contracts}
                   onRefresh={loadOverview}
+                  onToast={showToast}
+                />
+              )}
+
+              {activeTab === 'vendor_stores' && (
+                <OwnerVendorStoresView
+                  contracts={overview.contracts}
                   onToast={showToast}
                 />
               )}

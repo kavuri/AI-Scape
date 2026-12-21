@@ -1,0 +1,133 @@
+{
+  "vendorStores": [
+    {
+      "id": "store_urvann_com",
+      "name": "Urvann Online Nursery",
+      "domain": "www.urvann.com",
+      "websiteUrl": "https://www.urvann.com",
+      "dataSourceType": "scraped",
+      "isActive": true,
+      "isPreferred": true,
+      "city": "Delhi NCR / Pan-India",
+      "paymentTerms": "Prepaid / Net 7 (TBD on direct contract)",
+      "deliverySlaDays": 2,
+      "linkedContractId": null,
+      "crawlEnabled": true,
+      "maxPagesPerCrawl": 6,
+      "notes": "Reference nursery store seeded from your Marigold / Genda example. Can be switched to Vendor Direct Feed once vendor shares API/CSV pricing.",
+      "lastSyncedAt": "2026-12-21T10:07:47.539Z",
+      "createdAt": "2026-12-21T10:07:47.539Z",
+      "updatedAt": "2026-12-21T10:07:47.539Z"
+    }
+  ],
+  "items": [
+    {
+      "id": "cat_marigold_genda_4in",
+      "sourceUrl": "https://www.urvann.com/product/marigold-genda-any-colour-in-4-inch-nursery-bag",
+      "sourceDomain": "www.urvann.com",
+      "productName": "Marigold / Genda (Any Colour) in 4 Inch Nursery Bag",
+      "botanicalName": "Tagetes (Asteraceae)",
+      "category": "plant",
+      "breadcrumbs": [
+        "Home",
+        "Plants",
+        "By Pot Type",
+        "In Nursery Bags",
+        "Marigold / Genda (Any Colour) in 4 Inch Nursery Bag"
+      ],
+      "price": 49,
+      "mrp": 79,
+      "currency": "INR",
+      "potOrBagSize": "4 Inch Nursery Bag",
+      "availability": "In Stock",
+      "imageUrl": "/images/sample_courtyard_before_1796476650586.jpg",
+      "features": [
+        "Colorful, cheerful blooms",
+        "Low-maintenance",
+        "Pest-repellent",
+        "Attracts butterflies",
+        "Ornamental plant"
+      ],
+      "description": "The Marigold plant is also called Tagetes botanically and is a genus of annual plants in the family Asteraceae. Native to Mexico with pinnate green leaves, its blooms naturally occur in golden, orange, yellow, and white colors, often with maroon highlights. Widely used in Indian gardens and pooja ceremonies.",
+      "benefits": [
+        {
+          "title": "Ornamental",
+          "detail": "Comes in vibrant shades known for cheerful, sunny blooms."
+        },
+        {
+          "title": "Attract Pollinators",
+          "detail": "Attracts butterflies, bees, and beneficial insects that promote biodiversity."
+        },
+        {
+          "title": "Low Maintenance",
+          "detail": "Easy to care for in tropical and subtropical Indian climates with regular watering and light pruning."
+        },
+        {
+          "title": "Pest Repellant",
+          "detail": "Emits a scent that naturally deters many common garden pests."
+        }
+      ],
+      "careTips": [
+        {
+          "topic": "Watering",
+          "guidance": "Keep soil moist during the growing season. Water consistently but avoid water-logging."
+        },
+        {
+          "topic": "Light",
+          "guidance": "Loves bright sunlight for at least 6–7 hours a day."
+        },
+        {
+          "topic": "Placement",
+          "guidance": "Outdoor plant — keep in a sunny balcony or garden area with good airflow."
+        },
+        {
+          "topic": "Fertilization",
+          "guidance": "Add nitrogen and phosphorus, dry banana peels, or vermicompost every 2 weeks."
+        },
+        {
+          "topic": "Pruning",
+          "guidance": "Prune regularly to encourage branching and fuller blooms."
+        },
+        {
+          "topic": "Pest Control",
+          "guidance": "Spray neem oil solution every 2 weeks as a precautionary measure."
+        }
+      ],
+      "idealSoilMix": "Garden Soil (35%) + Cocopeat (30%) + Vermicompost (30%) + Neem Khali (5%)",
+      "faqs": [
+        {
+          "question": "What are the common colors of Marigold plants?",
+          "answer": "Marigold plants commonly have flowers in shades of red, maroon, yellow, and golden."
+        },
+        {
+          "question": "Can I grow Marigold indoors?",
+          "answer": "No, Marigold needs strong direct sunlight and a well-ventilated outdoor environment."
+        },
+        {
+          "question": "How often should I water my Marigold plant?",
+          "answer": "Check if the topmost layer of soil feels dry and water accordingly."
+        },
+        {
+          "question": "Can I grow Marigold in cold climates?",
+          "answer": "Marigold thrives in India’s cool winter season with bright daytime sun."
+        }
+      ],
+      "extractionMethod": "seed",
+      "scrapedAt": "2026-12-21T07:51:38.746Z",
+      "updatedAt": "2026-12-21T07:51:38.746Z",
+      "vendorStoreId": "store_urvann_com",
+      "vendorStoreName": "Urvann Online Nursery",
+      "dataOrigin": "scraped"
+    }
+  ],
+  "logs": [],
+  "settings": {
+    "minDelayMs": 2500,
+    "maxDelayMs": 6000,
+    "respectRobotsTxt": true,
+    "useAiParser": true,
+    "proxyRotationMode": "round_robin",
+    "proxyUrls": []
+  },
+  "proxyCursor": 0
+}
