@@ -36,6 +36,13 @@ import type {
   ScraperRunLog,
   TechWorkspaceResponse,
 } from '@/lib/types';
+import {
+  CatalogApiError,
+  catalogApiFetch,
+  FirestoreAuthBanner,
+  streamAuthenticatedExport,
+  useCatalogAuth,
+} from '@/lib/catalogAuthClient';
 
 type TechTab = 'scrape' | 'catalog' | 'settings' | 'logs';
 
@@ -170,19 +177,7 @@ function csvCell(val: unknown): string {
 }
 
 async function techApiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
-  });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) {
-    throw new Error(data?.error || `Request failed (${res.status})`);
-  }
-  return data;
+  return catalogApiFetch<T>(url, init);
 }
 
 export default function TechConsole({
@@ -192,10 +187,13 @@ export default function TechConsole({
   onOpenAccount,
   onLogout,
 }: TechConsoleProps) {
+  const catalogAuth = useCatalogAuth();
   const [activeTab, setActiveTab] = useState<TechTab>('scrape');
   const [workspace, setWorkspace] = useState<TechWorkspaceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [quotaUpgradeUrl, setQuotaUpgradeUrl] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
 
   // Scrape & Crawl form state
@@ -295,21 +293,35 @@ export default function TechConsole({
     setProxyRotationMode(data.settings.proxyRotationMode);
   }, []);
 
+  const captureQuotaError = useCallback((err: unknown) => {
+    if (err instanceof CatalogApiError && err.code === 'QUOTA_EXCEEDED' && err.upgradeUrl) {
+      setQuotaUpgradeUrl(err.upgradeUrl);
+    }
+  }, []);
+
   const loadWorkspace = useCallback(async () => {
+    if (!catalogAuth.firebaseUser) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     setError('');
     try {
       const data = await techApiFetch<TechWorkspaceResponse>('/api/tech/workspace');
       setWorkspace(data);
+      setQuotaUpgradeUrl(null);
       syncSettingsFromSnapshot(data);
     } catch (err) {
+      captureQuotaError(err);
       setError(err instanceof Error ? err.message : 'Unable to load tech catalog console.');
     } finally {
       setLoading(false);
     }
-  }, [syncSettingsFromSnapshot]);
+  }, [catalogAuth.firebaseUser, captureQuotaError, syncSettingsFromSnapshot]);
 
   const loadCatalogPage = useCallback(
     async (pageOverride?: number) => {
+      if (!catalogAuth.firebaseUser) return;
       const targetPage = pageOverride ?? catalogPage;
       setCatalogLoading(true);
       try {
@@ -336,12 +348,15 @@ export default function TechConsole({
         setPagedTotalPages(Math.max(1, data.totalPages));
         if (data.page !== catalogPage) setCatalogPage(data.page);
       } catch (err) {
+        captureQuotaError(err);
         showToast(err instanceof Error ? err.message : 'Unable to load catalog items.', 'error');
       } finally {
         setCatalogLoading(false);
       }
     },
     [
+      catalogAuth.firebaseUser,
+      captureQuotaError,
       catalogPage,
       catalogPageSize,
       searchQuery,
@@ -353,18 +368,49 @@ export default function TechConsole({
     ]
   );
 
-  useEffect(() => {
-    void loadWorkspace();
-  }, [loadWorkspace]);
+  const handleSeedStarter = async () => {
+    setSeeding(true);
+    try {
+      const res = await techApiFetch<{ seeded: boolean; snapshot: TechWorkspaceResponse }>(
+        '/api/tech/seed',
+        { method: 'POST' }
+      );
+      setWorkspace(res.snapshot);
+      syncSettingsFromSnapshot(res.snapshot);
+      showToast(
+        res.seeded
+          ? 'Seeded Urvann starter vendor store and reference Marigold record.'
+          : 'Starter Urvann store is already present; refreshed reference record.'
+      );
+    } catch (err) {
+      captureQuotaError(err);
+      showToast(err instanceof Error ? err.message : 'Unable to seed starter catalog.', 'error');
+    } finally {
+      setSeeding(false);
+    }
+  };
 
   useEffect(() => {
-    if (activeTab === 'catalog') {
+    if (!catalogAuth.authReady) return;
+    if (!catalogAuth.firebaseUser) {
+      setWorkspace(null);
+      setPagedItems([]);
+      setPagedTotal(0);
+      setError('');
+      setLoading(false);
+      return;
+    }
+    void loadWorkspace();
+  }, [catalogAuth.authReady, catalogAuth.firebaseUser, loadWorkspace]);
+
+  useEffect(() => {
+    if (activeTab === 'catalog' && catalogAuth.authReady && catalogAuth.firebaseUser) {
       const timer = setTimeout(() => {
         void loadCatalogPage();
       }, 150);
       return () => clearTimeout(timer);
     }
-  }, [activeTab, loadCatalogPage]);
+  }, [activeTab, catalogAuth.authReady, catalogAuth.firebaseUser, loadCatalogPage]);
 
   const filteredCatalog = useMemo(() => pagedItems, [pagedItems]);
 
@@ -708,7 +754,7 @@ export default function TechConsole({
     }
   };
 
-  const triggerStreamExport = (format: 'csv' | 'jsonl' | 'json', scope: 'filtered' | 'all') => {
+  const triggerStreamExport = async (format: 'csv' | 'jsonl' | 'json', scope: 'filtered' | 'all') => {
     const qs = new URLSearchParams({ format });
     if (scope === 'filtered') {
       if (searchQuery.trim()) qs.set('search', searchQuery.trim());
@@ -717,13 +763,6 @@ export default function TechConsole({
       if (categoryFilter !== 'all') qs.set('category', categoryFilter);
       if (dataOriginFilter !== 'all') qs.set('dataOrigin', dataOriginFilter);
     }
-    // Use native same-origin download link so browser streams straight to disk without buffering in RAM
-    const a = document.createElement('a');
-    a.href = `/api/tech/catalog/export?${qs.toString()}`;
-    a.setAttribute('download', '');
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
     setExportMenuOpen(false);
     const label = format === 'csv' ? 'CSV' : format === 'jsonl' ? 'JSON Lines (.jsonl)' : 'JSON';
     showToast(
@@ -731,6 +770,15 @@ export default function TechConsole({
         ? `Streaming full catalog export (${label})…`
         : `Streaming matching catalog records (${label})…`
     );
+    try {
+      await streamAuthenticatedExport({
+        query: qs,
+        fallbackFilename: `ai-scape-vendor-catalog-${new Date().toISOString().slice(0, 10)}.${format}`,
+      });
+    } catch (err) {
+      captureQuotaError(err);
+      showToast(err instanceof Error ? err.message : 'Export failed.', 'error');
+    }
   };
 
   const handleExportCsv = () => {
@@ -781,8 +829,8 @@ export default function TechConsole({
 
   const cliSample =
     scrapeMode === 'crawl'
-      ? `npx tsx scripts/scrape-nursery.ts --crawl "${urlInput.split('\n')[0]?.trim() || 'https://www.urvann.com'}" ${crawlFetchAll ? '--all' : `--max-pages=${crawlMaxPages}`}${crawlStartOffset > 0 ? ` --start=${Math.max(0, Math.round(crawlStartOffset))}` : ''}${crawlSitemapOnly ? ' --sitemap-only' : ''} --min-delay=${minDelayMs} --max-delay=${maxDelayMs}`
-      : `npx tsx scripts/scrape-nursery.ts "${urlInput.split('\n')[0]?.trim() || 'https://example-nursery.com/product/marigold'}" --min-delay=${minDelayMs} --max-delay=${maxDelayMs}`;
+      ? `FIREBASE_ID_TOKEN="<paste token>" npx tsx scripts/scrape-nursery.ts --crawl "${urlInput.split('\n')[0]?.trim() || 'https://www.urvann.com'}" ${crawlFetchAll ? '--all' : `--max-pages=${crawlMaxPages}`}${crawlStartOffset > 0 ? ` --start=${Math.max(0, Math.round(crawlStartOffset))}` : ''}${crawlSitemapOnly ? ' --sitemap-only' : ''} --min-delay=${minDelayMs} --max-delay=${maxDelayMs}`
+      : `FIREBASE_ID_TOKEN="<paste token>" npx tsx scripts/scrape-nursery.ts "${urlInput.split('\n')[0]?.trim() || 'https://example-nursery.com/product/marigold'}" --min-delay=${minDelayMs} --max-delay=${maxDelayMs}`;
 
   const copyCli = async () => {
     try {
@@ -875,9 +923,39 @@ export default function TechConsole({
           </div>
         )}
 
+        <FirestoreAuthBanner
+          firebaseUser={catalogAuth.firebaseUser}
+          authReady={catalogAuth.authReady}
+          signingIn={catalogAuth.signingIn}
+          authError={catalogAuth.authError}
+          isExpectedOwner={catalogAuth.isExpectedOwner}
+          quotaUpgradeUrl={quotaUpgradeUrl}
+          onConnect={() => void catalogAuth.connectGoogle()}
+          onDisconnect={() => void catalogAuth.disconnectGoogle()}
+          getIdToken={catalogAuth.getIdToken}
+        />
+
         {error && (
           <div className="rounded-xl border border-[#E6B8AC] bg-[#FCEAE6] px-4 py-3 text-sm text-[#8C3B28]">
             {error}
+          </div>
+        )}
+
+        {catalogAuth.firebaseUser && workspace && workspace.vendorStores.length === 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#D7D1C4] bg-white px-4 py-3 text-xs">
+            <div className="text-[#434B44]">
+              <span className="font-semibold text-[#181C18]">Your Firestore catalog is empty.</span>{' '}
+              Add a nursery URL below or seed the starter Urvann vendor store with a reference Marigold record.
+            </div>
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={() => void handleSeedStarter()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-3 text-xs font-medium text-white hover:bg-[#244E39] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>{seeding ? 'Seeding…' : 'Seed Urvann Starter Store'}</span>
+            </button>
           </div>
         )}
 
@@ -1314,15 +1392,18 @@ export default function TechConsole({
                   </button>
                 </div>
                 <p className="text-xs text-[#6B746C]">
-                  Run bulk nursery scrapes from your terminal into the same catalog database using
+                  Run bulk nursery scrapes from your terminal directly into Firestore using
                   <code className="mx-1 rounded bg-[#ECE7DC] px-1.5 py-0.5 text-[11px]">
                     scripts/scrape-nursery.ts
                   </code>
-                  :
+                  (click <span className="font-medium text-[#181C18]">Copy CLI Token</span> in the top bar first):
                 </p>
                 <pre className="overflow-x-auto rounded-lg bg-[#1C241E] px-3.5 py-2.5 text-xs text-[#E8F1EB] font-mono">
                   {cliSample}
                 </pre>
+                <p className="text-[11px] text-[#6B746C]">
+                  Tip: Run with <code className="rounded bg-[#ECE7DC] px-1 py-0.5">--migrate-local</code> once to upload previously saved local records from <code className="rounded bg-[#ECE7DC] px-1 py-0.5">data/nursery_catalog.json</code> into Firestore.
+                </p>
               </div>
             </section>
 

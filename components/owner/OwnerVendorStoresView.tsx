@@ -22,7 +22,13 @@ import type {
   VendorDataSourceType,
   VendorStoreWithStats,
 } from '@/lib/types';
-import { ownerApiFetch } from './ownerUtils';
+import {
+  CatalogApiError,
+  catalogApiFetch,
+  FirestoreAuthBanner,
+  streamAuthenticatedExport,
+  useCatalogAuth,
+} from '@/lib/catalogAuthClient';
 
 interface OwnerVendorStoresViewProps {
   contracts: NurseryContract[];
@@ -55,9 +61,12 @@ export default function OwnerVendorStoresView({
   contracts,
   onToast,
 }: OwnerVendorStoresViewProps) {
+  const catalogAuth = useCatalogAuth();
   const [workspace, setWorkspace] = useState<TechWorkspaceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyStoreId, setBusyStoreId] = useState<string | null>(null);
+  const [quotaUpgradeUrl, setQuotaUpgradeUrl] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
 
   // Add Store modal
   const [addOpen, setAddOpen] = useState(false);
@@ -88,26 +97,84 @@ export default function OwnerVendorStoresView({
   // Delete confirm modal
   const [deletingStore, setDeletingStore] = useState<VendorStoreWithStats | null>(null);
 
+  const handleApiError = useCallback(
+    (err: unknown, fallback: string) => {
+      if (err instanceof CatalogApiError && err.code === 'QUOTA_EXCEEDED' && err.upgradeUrl) {
+        setQuotaUpgradeUrl(err.upgradeUrl);
+      }
+      onToast(err instanceof Error ? err.message : fallback, 'error');
+    },
+    [onToast]
+  );
+
   const loadWorkspace = useCallback(async () => {
+    if (!catalogAuth.firebaseUser) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     try {
-      const data = await ownerApiFetch<TechWorkspaceResponse>('/api/tech/workspace');
+      const data = await catalogApiFetch<TechWorkspaceResponse>('/api/tech/workspace');
       setWorkspace(data);
+      setQuotaUpgradeUrl(null);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to load vendor stores.', 'error');
+      handleApiError(err, 'Unable to load vendor stores.');
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [catalogAuth.firebaseUser, handleApiError]);
 
   useEffect(() => {
+    if (!catalogAuth.authReady) return;
+    if (!catalogAuth.firebaseUser) {
+      setWorkspace(null);
+      setLoading(false);
+      return;
+    }
     void loadWorkspace();
-  }, [loadWorkspace]);
+  }, [catalogAuth.authReady, catalogAuth.firebaseUser, loadWorkspace]);
+
+  async function handleSeedStarter() {
+    setSeeding(true);
+    try {
+      const res = await catalogApiFetch<{ seeded: boolean; snapshot: TechWorkspaceResponse }>(
+        '/api/tech/seed',
+        { method: 'POST' }
+      );
+      setWorkspace(res.snapshot);
+      onToast(
+        res.seeded
+          ? 'Seeded Urvann starter vendor store and reference Marigold record.'
+          : 'Starter Urvann store is already present; refreshed reference record.'
+      );
+    } catch (err) {
+      handleApiError(err, 'Unable to seed starter catalog.');
+    } finally {
+      setSeeding(false);
+    }
+  }
+
+  async function handleExportStoreCsv(store: VendorStoreWithStats) {
+    onToast(`Streaming CSV export for ${store.name}…`);
+    try {
+      const qs = new URLSearchParams({
+        format: 'csv',
+        vendorStoreId: store.id,
+      });
+      await streamAuthenticatedExport({
+        query: qs,
+        fallbackFilename: `${store.id}-catalog-${new Date().toISOString().slice(0, 10)}.csv`,
+      });
+    } catch (err) {
+      handleApiError(err, 'Export failed.');
+    }
+  }
 
   async function handleCreateStore(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     try {
-      const res = await ownerApiFetch<{ snapshot: TechWorkspaceResponse }>('/api/tech/stores', {
+      const res = await catalogApiFetch<{ snapshot: TechWorkspaceResponse }>('/api/tech/stores', {
         method: 'POST',
         body: JSON.stringify({
           name: name.trim(),
@@ -148,7 +215,7 @@ export default function OwnerVendorStoresView({
   ) {
     setBusyStoreId(store.id);
     try {
-      const res = await ownerApiFetch<{ snapshot: TechWorkspaceResponse }>(
+      const res = await catalogApiFetch<{ snapshot: TechWorkspaceResponse }>(
         `/api/tech/stores/${encodeURIComponent(store.id)}`,
         {
           method: 'PATCH',
@@ -167,7 +234,7 @@ export default function OwnerVendorStoresView({
   async function handleCrawlStore(store: VendorStoreWithStats) {
     setBusyStoreId(store.id);
     try {
-      const res = await ownerApiFetch<{
+      const res = await catalogApiFetch<{
         crawl: {
           visitedCount: number;
           savedCount?: number;
@@ -202,7 +269,7 @@ export default function OwnerVendorStoresView({
   async function handleClearScrapedItems(store: VendorStoreWithStats) {
     setBusyStoreId(store.id);
     try {
-      const res = await ownerApiFetch<{
+      const res = await catalogApiFetch<{
         deletedCount: number;
         remainingCount: number;
         snapshot: TechWorkspaceResponse;
@@ -244,7 +311,7 @@ export default function OwnerVendorStoresView({
 
     setBusyStoreId(importStore.id);
     try {
-      const res = await ownerApiFetch<{
+      const res = await catalogApiFetch<{
         importedCount: number;
         snapshot: TechWorkspaceResponse;
       }>(`/api/tech/stores/${encodeURIComponent(importStore.id)}/import`, {
@@ -270,7 +337,7 @@ export default function OwnerVendorStoresView({
     if (!deletingStore) return;
     setBusyStoreId(deletingStore.id);
     try {
-      const res = await ownerApiFetch<{ snapshot: TechWorkspaceResponse }>(
+      const res = await catalogApiFetch<{ snapshot: TechWorkspaceResponse }>(
         `/api/tech/stores/${encodeURIComponent(deletingStore.id)}`,
         { method: 'DELETE' }
       );
@@ -321,6 +388,19 @@ export default function OwnerVendorStoresView({
         </div>
       </div>
 
+      <FirestoreAuthBanner
+        firebaseUser={catalogAuth.firebaseUser}
+        authReady={catalogAuth.authReady}
+        signingIn={catalogAuth.signingIn}
+        authError={catalogAuth.authError}
+        isExpectedOwner={catalogAuth.isExpectedOwner}
+        quotaUpgradeUrl={quotaUpgradeUrl}
+        onConnect={() => void catalogAuth.connectGoogle()}
+        onDisconnect={() => void catalogAuth.disconnectGoogle()}
+        getIdToken={catalogAuth.getIdToken}
+        compact
+      />
+
       {/* Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-xl border border-[#E4DFD4] bg-white p-4">
@@ -355,12 +435,29 @@ export default function OwnerVendorStoresView({
           Loading configured vendor stores…
         </div>
       ) : stores.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[#D7D1C4] bg-white p-10 text-center space-y-2">
+        <div className="rounded-xl border border-dashed border-[#D7D1C4] bg-white p-10 text-center space-y-3">
           <Store className="mx-auto h-7 w-7 text-[#7A7467]" />
-          <p className="text-sm font-medium text-[#1D241E]">No vendor stores configured yet</p>
-          <p className="text-xs text-[#6B746C]">
-            Add a nursery website URL to store its scraped or direct product catalog.
+          <p className="text-sm font-medium text-[#1D241E]">
+            {catalogAuth.firebaseUser
+              ? 'No vendor stores configured yet'
+              : 'Connect your Google account above to view vendor stores'}
           </p>
+          <p className="text-xs text-[#6B746C]">
+            {catalogAuth.firebaseUser
+              ? 'Add a nursery website URL to store its scraped or direct product catalog in Firestore.'
+              : 'Vendor store data is stored securely in Firestore.'}
+          </p>
+          {catalogAuth.firebaseUser && (
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={() => void handleSeedStarter()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-3.5 text-xs font-medium text-white hover:bg-[#244E39] disabled:opacity-60 cursor-pointer"
+            >
+              <Database className="h-3.5 w-3.5" />
+              <span>{seeding ? 'Seeding…' : 'Seed Urvann Starter Store'}</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
@@ -760,17 +857,14 @@ export default function OwnerVendorStoresView({
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {inspectStore.itemCount > 0 && !confirmClearScraped && (
-                  <a
-                    href={`/api/tech/catalog/export?format=csv&vendorStoreId=${encodeURIComponent(inspectStore.id)}`}
-                    download
-                    onClick={() =>
-                      onToast(`Streaming CSV export for ${inspectStore.name}…`)
-                    }
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD6C8] bg-white px-2.5 text-xs font-medium text-[#1D241E] hover:bg-[#F3EFE6] whitespace-nowrap"
+                  <button
+                    type="button"
+                    onClick={() => void handleExportStoreCsv(inspectStore)}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD6C8] bg-white px-2.5 text-xs font-medium text-[#1D241E] hover:bg-[#F3EFE6] cursor-pointer whitespace-nowrap"
                   >
                     <Download className="h-3.5 w-3.5" />
                     Export All
-                  </a>
+                  </button>
                 )}
                 {inspectStore.scrapedCount > 0 && !confirmClearScraped && (
                   <button

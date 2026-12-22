@@ -2,8 +2,10 @@ import { NextResponse } from 'next/server';
 import { isValidCsrfRequest, requireRole } from '@/lib/server/auth';
 import {
   createVendorStore,
+  getCatalogErrorMeta,
   getTechWorkspaceSnapshot,
   listVendorStores,
+  requireFirebaseIdToken,
 } from '@/lib/server/catalogStore';
 import { validateSafePublicUrl } from '@/lib/server/nurseryScraper';
 import type { VendorDataSourceType } from '@/lib/types';
@@ -20,9 +22,15 @@ export async function GET(req: Request) {
   const auth = requireRole(req, ['tech', 'owner']);
   if ('errorResponse' in auth) return auth.errorResponse;
 
-  return NextResponse.json({
-    stores: listVendorStores(),
-  });
+  try {
+    const idToken = requireFirebaseIdToken(req);
+    return NextResponse.json({
+      stores: await listVendorStores(idToken),
+    });
+  } catch (err) {
+    const meta = getCatalogErrorMeta(err);
+    return NextResponse.json(meta.body, { status: meta.status });
+  }
 }
 
 export async function POST(req: Request) {
@@ -76,7 +84,8 @@ export async function POST(req: Request) {
   }
 
   try {
-    const store = createVendorStore({
+    const idToken = requireFirebaseIdToken(req);
+    const store = await createVendorStore(idToken, {
       name,
       websiteUrl: safeWebsiteUrl,
       dataSourceType,
@@ -96,19 +105,18 @@ export async function POST(req: Request) {
       maxPagesPerCrawl:
         typeof body.maxPagesPerCrawl === 'number' && Number.isFinite(body.maxPagesPerCrawl)
           ? body.maxPagesPerCrawl
-          : 6,
+          : 500,
       directFeedEndpoint: safeDirectFeed,
       notes: typeof body.notes === 'string' ? body.notes : undefined,
     });
 
     return NextResponse.json(
-      { store, snapshot: getTechWorkspaceSnapshot() },
+      { store, snapshot: await getTechWorkspaceSnapshot(idToken) },
       { status: 201 }
     );
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Unable to create vendor store.' },
-      { status: 409 }
-    );
+    const meta = getCatalogErrorMeta(err);
+    const status = meta.status === 500 ? 409 : meta.status;
+    return NextResponse.json(meta.body, { status });
   }
 }

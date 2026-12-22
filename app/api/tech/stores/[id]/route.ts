@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server';
 import { isValidCsrfRequest, requireRole } from '@/lib/server/auth';
 import {
   deleteVendorStore,
+  getCatalogErrorMeta,
   getTechWorkspaceSnapshot,
+  requireFirebaseIdToken,
   updateVendorStore,
 } from '@/lib/server/catalogStore';
 import { validateSafePublicUrl } from '@/lib/server/nurseryScraper';
@@ -33,7 +35,7 @@ export async function PATCH(
   }
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-  const patch: Parameters<typeof updateVendorStore>[1] = {};
+  const patch: Parameters<typeof updateVendorStore>[2] = {};
 
   if (typeof body.name === 'string' && body.name.trim()) patch.name = body.name.trim();
   if (typeof body.websiteUrl === 'string' && body.websiteUrl.trim()) {
@@ -85,12 +87,18 @@ export async function PATCH(
   }
   if (typeof body.notes === 'string') patch.notes = body.notes;
 
-  const updated = updateVendorStore(id, patch);
-  if (!updated) {
-    return NextResponse.json({ error: 'Vendor store not found.' }, { status: 404 });
-  }
+  try {
+    const idToken = requireFirebaseIdToken(req);
+    const updated = await updateVendorStore(idToken, id, patch);
+    if (!updated) {
+      return NextResponse.json({ error: 'Vendor store not found.' }, { status: 404 });
+    }
 
-  return NextResponse.json({ store: updated, snapshot: getTechWorkspaceSnapshot() });
+    return NextResponse.json({ store: updated, snapshot: await getTechWorkspaceSnapshot(idToken) });
+  } catch (err) {
+    const meta = getCatalogErrorMeta(err);
+    return NextResponse.json(meta.body, { status: meta.status });
+  }
 }
 
 export async function DELETE(
@@ -109,10 +117,16 @@ export async function DELETE(
     return NextResponse.json({ error: 'Invalid vendor store ID.' }, { status: 400 });
   }
 
-  const deleted = deleteVendorStore(id);
-  if (!deleted) {
-    return NextResponse.json({ error: 'Vendor store not found.' }, { status: 404 });
-  }
+  try {
+    const idToken = requireFirebaseIdToken(req);
+    const deleted = await deleteVendorStore(idToken, id);
+    if (!deleted) {
+      return NextResponse.json({ error: 'Vendor store not found.' }, { status: 404 });
+    }
 
-  return NextResponse.json({ deleted: true, snapshot: getTechWorkspaceSnapshot() });
+    return NextResponse.json({ deleted: true, snapshot: await getTechWorkspaceSnapshot(idToken) });
+  } catch (err) {
+    const meta = getCatalogErrorMeta(err);
+    return NextResponse.json(meta.body, { status: meta.status });
+  }
 }

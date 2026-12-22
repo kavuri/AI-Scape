@@ -1,5 +1,10 @@
+import { NextResponse } from 'next/server';
 import { requireRole } from '@/lib/server/auth';
-import { streamCatalogItems } from '@/lib/server/catalogStore';
+import {
+  getCatalogErrorMeta,
+  requireFirebaseIdToken,
+  streamCatalogItems,
+} from '@/lib/server/catalogStore';
 import type {
   CatalogAvailabilityStatus,
   CatalogItemCategory,
@@ -201,7 +206,15 @@ export async function GET(req: Request) {
     dataOrigin,
   };
 
-  const iterator = streamCatalogItems(filterParams, abortController.signal);
+  let idToken: string;
+  try {
+    idToken = requireFirebaseIdToken(req);
+  } catch (err) {
+    const meta = getCatalogErrorMeta(err);
+    return NextResponse.json(meta.body, { status: meta.status });
+  }
+
+  const iterator = streamCatalogItems(idToken, filterParams, abortController.signal);
   let headerSent = false;
   let wroteFirstJson = false;
   let finished = false;

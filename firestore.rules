@@ -81,6 +81,18 @@ service cloud.firestore {
         canAccessVisitorData(get(/databases/$(database)/documents/visitors/$(visitorId)).data);
     }
 
+    // Verified catalog administrator (bootstrapped owner email or /admins membership)
+    function isCatalogAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'sateesh.kavuri@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalBoolean(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
     // -------------------------------------------------------------------------
     // Entity Validation Blueprints (synchronized with firebase-blueprint.json)
     // -------------------------------------------------------------------------
@@ -1036,6 +1048,411 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if false;
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // Nursery Catalog & Vendor Store Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidVendorStore(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'domain',
+          'websiteUrl',
+          'dataSourceType',
+          'isActive',
+          'isPreferred',
+          'crawlEnabled',
+          'maxPagesPerCrawl',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'name',
+          'domain',
+          'websiteUrl',
+          'dataSourceType',
+          'isActive',
+          'isPreferred',
+          'city',
+          'contactEmail',
+          'contactPhone',
+          'paymentTerms',
+          'deliverySlaDays',
+          'linkedContractId',
+          'crawlEnabled',
+          'maxPagesPerCrawl',
+          'directFeedEndpoint',
+          'notes',
+          'lastSyncedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 160 &&
+        data.websiteUrl is string && data.websiteUrl.size() >= 8 && data.websiteUrl.size() <= 400 &&
+        data.dataSourceType is string && data.dataSourceType.size() <= 24 &&
+        data.dataSourceType in ['scraped', 'vendor_direct', 'manual'] &&
+        data.isActive is bool &&
+        data.isPreferred is bool &&
+        isOptionalString(data, 'city', 120) &&
+        isOptionalString(data, 'contactEmail', 160) &&
+        isOptionalString(data, 'contactPhone', 40) &&
+        isOptionalString(data, 'paymentTerms', 160) &&
+        isOptionalPositiveNumber(data, 'deliverySlaDays', 60) &&
+        isOptionalString(data, 'linkedContractId', 128) &&
+        data.crawlEnabled is bool &&
+        data.maxPagesPerCrawl is number && data.maxPagesPerCrawl >= 1 && data.maxPagesPerCrawl <= 50000 &&
+        isOptionalString(data, 'directFeedEndpoint', 400) &&
+        isOptionalString(data, 'notes', 1000) &&
+        isOptionalString(data, 'lastSyncedAt', 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCatalogItem(data) {
+      return data.keys().hasAll([
+          'id',
+          'vendorStoreId',
+          'vendorStoreName',
+          'dataOrigin',
+          'sourceUrl',
+          'sourceDomain',
+          'productName',
+          'category',
+          'breadcrumbs',
+          'currency',
+          'availability',
+          'features',
+          'description',
+          'benefits',
+          'careTips',
+          'faqs',
+          'extractionMethod',
+          'scrapedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'vendorStoreId',
+          'vendorStoreName',
+          'dataOrigin',
+          'sourceUrl',
+          'sourceDomain',
+          'productName',
+          'botanicalName',
+          'category',
+          'breadcrumbs',
+          'price',
+          'mrp',
+          'currency',
+          'potOrBagSize',
+          'availability',
+          'imageUrl',
+          'features',
+          'description',
+          'benefits',
+          'careTips',
+          'idealSoilMix',
+          'faqs',
+          'extractionMethod',
+          'scrapedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.vendorStoreId) &&
+        data.vendorStoreName is string && data.vendorStoreName.size() >= 1 && data.vendorStoreName.size() <= 120 &&
+        data.dataOrigin is string && data.dataOrigin.size() <= 24 &&
+        data.dataOrigin in ['scraped', 'vendor_direct', 'manual'] &&
+        data.sourceUrl is string && data.sourceUrl.size() >= 8 && data.sourceUrl.size() <= 1000 &&
+        data.sourceDomain is string && data.sourceDomain.size() >= 1 && data.sourceDomain.size() <= 160 &&
+        data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 300 &&
+        isOptionalString(data, 'botanicalName', 200) &&
+        data.category is string && data.category.size() <= 24 &&
+        data.category in ['plant', 'pot', 'soil_mix', 'compost', 'fertilizer', 'seed', 'tool', 'decor', 'other'] &&
+        data.breadcrumbs is list && data.breadcrumbs.size() <= 30 &&
+        (data.breadcrumbs.size() == 0 || data.breadcrumbs[0] is string) &&
+        isOptionalPositiveNumber(data, 'price', 10000000) &&
+        isOptionalPositiveNumber(data, 'mrp', 10000000) &&
+        data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 12 &&
+        isOptionalString(data, 'potOrBagSize', 120) &&
+        data.availability is string && data.availability.size() <= 24 &&
+        data.availability in ['In Stock', 'Low Stock', 'Out of Stock', 'Pre-Order', 'Unknown'] &&
+        isOptionalString(data, 'imageUrl', 1000) &&
+        data.features is list && data.features.size() <= 40 &&
+        (data.features.size() == 0 || data.features[0] is string) &&
+        data.description is string && data.description.size() <= 8000 &&
+        data.benefits is list && data.benefits.size() <= 25 &&
+        (data.benefits.size() == 0 || data.benefits[0] is map) &&
+        data.careTips is list && data.careTips.size() <= 25 &&
+        (data.careTips.size() == 0 || data.careTips[0] is map) &&
+        isOptionalString(data, 'idealSoilMix', 1000) &&
+        data.faqs is list && data.faqs.size() <= 25 &&
+        (data.faqs.size() == 0 || data.faqs[0] is map) &&
+        data.extractionMethod is string && data.extractionMethod.size() <= 24 &&
+        data.extractionMethod in ['json_ld', 'dom_structured', 'gemini_ai', 'seed', 'vendor_feed', 'sitemap_index', 'storefront_api'] &&
+        data.scrapedAt is string && data.scrapedAt.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidScraperLog(data) {
+      return data.keys().hasAll([
+          'id',
+          'url',
+          'domain',
+          'status',
+          'delayAppliedMs',
+          'proxyUsed',
+          'robotsAllowed',
+          'message',
+          'startedAt',
+          'finishedAt',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'vendorStoreId',
+          'vendorStoreName',
+          'url',
+          'domain',
+          'status',
+          'httpStatus',
+          'delayAppliedMs',
+          'proxyUsed',
+          'robotsAllowed',
+          'extractionMethod',
+          'productId',
+          'productName',
+          'message',
+          'startedAt',
+          'finishedAt',
+          'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isOptionalString(data, 'vendorStoreId', 128) &&
+        isOptionalString(data, 'vendorStoreName', 120) &&
+        data.url is string && data.url.size() <= 1000 &&
+        data.domain is string && data.domain.size() <= 160 &&
+        data.status is string && data.status.size() <= 24 &&
+        data.status in ['success', 'blocked_robots', 'skipped_irrelevant', 'error'] &&
+        isOptionalPositiveNumber(data, 'httpStatus', 599) &&
+        data.delayAppliedMs is number && data.delayAppliedMs >= 0 && data.delayAppliedMs <= 120000 &&
+        data.proxyUsed is string && data.proxyUsed.size() <= 200 &&
+        data.robotsAllowed is bool &&
+        isOptionalString(data, 'extractionMethod', 24) &&
+        isOptionalString(data, 'productId', 128) &&
+        isOptionalString(data, 'productName', 300) &&
+        data.message is string && data.message.size() <= 1000 &&
+        data.startedAt is string && data.startedAt.size() <= 40 &&
+        data.finishedAt is string && data.finishedAt.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidScraperSettings(data) {
+      return data.keys().hasAll([
+          'minDelayMs',
+          'maxDelayMs',
+          'respectRobotsTxt',
+          'useAiParser',
+          'proxyRotationMode',
+          'proxyUrls',
+          'proxyCursor',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'minDelayMs',
+          'maxDelayMs',
+          'respectRobotsTxt',
+          'useAiParser',
+          'proxyRotationMode',
+          'proxyUrls',
+          'proxyCursor',
+          'updatedAt'
+        ]) &&
+        data.minDelayMs is number && data.minDelayMs >= 1000 && data.minDelayMs <= 30000 &&
+        data.maxDelayMs is number && data.maxDelayMs >= data.minDelayMs && data.maxDelayMs <= 45000 &&
+        isOptionalBoolean(data, 'respectRobotsTxt') && data.respectRobotsTxt is bool &&
+        isOptionalBoolean(data, 'useAiParser') && data.useAiParser is bool &&
+        data.proxyRotationMode is string && data.proxyRotationMode.size() <= 16 &&
+        data.proxyRotationMode in ['round_robin', 'random'] &&
+        data.proxyUrls is list && data.proxyUrls.size() <= 50 &&
+        (data.proxyUrls.size() == 0 || data.proxyUrls[0] is string) &&
+        data.proxyCursor is number && data.proxyCursor >= 0 && data.proxyCursor <= 1000000 &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /admins/{uid} (read own status only; managed out-of-band)
+    // -------------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /vendorStores/{storeId}
+    // -------------------------------------------------------------------------
+    match /vendorStores/{storeId} {
+      allow get: if isCatalogAdmin() && isValidId(storeId);
+      allow list: if isCatalogAdmin() && resource.data.isActive is bool;
+
+      allow create: if isCatalogAdmin() &&
+        isValidId(storeId) &&
+        isValidVendorStore(incoming()) &&
+        incoming().id == storeId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidVendorStore(incoming()) &&
+        isCatalogAdmin() &&
+        isValidId(storeId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'domain',
+          'websiteUrl',
+          'dataSourceType',
+          'isActive',
+          'isPreferred',
+          'city',
+          'contactEmail',
+          'contactPhone',
+          'paymentTerms',
+          'deliverySlaDays',
+          'linkedContractId',
+          'crawlEnabled',
+          'maxPagesPerCrawl',
+          'directFeedEndpoint',
+          'notes',
+          'lastSyncedAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if isCatalogAdmin() && isValidId(storeId);
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /vendorStores/{storeId}/items/{itemId}
+      // -----------------------------------------------------------------------
+      match /items/{itemId} {
+        allow get: if isCatalogAdmin() &&
+          isValidId(storeId) &&
+          isValidId(itemId) &&
+          (resource == null || existing().vendorStoreId == storeId);
+
+        allow list: if isCatalogAdmin() && resource.data.vendorStoreId == storeId;
+
+        allow create: if isCatalogAdmin() &&
+          isValidId(storeId) &&
+          isValidId(itemId) &&
+          isValidCatalogItem(incoming()) &&
+          incoming().id == itemId &&
+          incoming().vendorStoreId == storeId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/vendorStores/$(storeId));
+
+        allow update: if isValidCatalogItem(incoming()) &&
+          isCatalogAdmin() &&
+          isValidId(storeId) &&
+          isValidId(itemId) &&
+          existing().vendorStoreId == storeId &&
+          incoming().id == existing().id &&
+          incoming().vendorStoreId == existing().vendorStoreId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'vendorStoreName',
+            'dataOrigin',
+            'sourceUrl',
+            'sourceDomain',
+            'productName',
+            'botanicalName',
+            'category',
+            'breadcrumbs',
+            'price',
+            'mrp',
+            'currency',
+            'potOrBagSize',
+            'availability',
+            'imageUrl',
+            'features',
+            'description',
+            'benefits',
+            'careTips',
+            'idealSoilMix',
+            'faqs',
+            'extractionMethod',
+            'scrapedAt',
+            'updatedAt'
+          ]);
+
+        allow delete: if isCatalogAdmin() &&
+          isValidId(storeId) &&
+          isValidId(itemId) &&
+          existing().vendorStoreId == storeId;
+      }
+    }
+
+    // Collection-group list access for cross-store catalog queries & streaming exports
+    match /{path=**}/items/{itemId} {
+      allow list: if isCatalogAdmin() && resource.data.vendorStoreId is string;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /scraperLogs/{logId}
+    // -------------------------------------------------------------------------
+    match /scraperLogs/{logId} {
+      allow get: if isCatalogAdmin() && isValidId(logId);
+      allow list: if isCatalogAdmin() && resource.data.status is string;
+
+      allow create: if isCatalogAdmin() &&
+        isValidId(logId) &&
+        isValidScraperLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isCatalogAdmin() && isValidId(logId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /scraperSettings/{settingId}
+    // -------------------------------------------------------------------------
+    match /scraperSettings/{settingId} {
+      allow get: if isCatalogAdmin() && isValidId(settingId) && settingId == 'default';
+      allow list: if false;
+
+      allow create: if isCatalogAdmin() &&
+        isValidId(settingId) &&
+        settingId == 'default' &&
+        isValidScraperSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidScraperSettings(incoming()) &&
+        isCatalogAdmin() &&
+        isValidId(settingId) &&
+        settingId == 'default' &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'minDelayMs',
+          'maxDelayMs',
+          'respectRobotsTxt',
+          'useAiParser',
+          'proxyRotationMode',
+          'proxyUrls',
+          'proxyCursor',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
     }
   }
 }

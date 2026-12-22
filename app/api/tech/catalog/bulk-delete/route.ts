@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { isValidCsrfRequest, requireRole } from '@/lib/server/auth';
-import { bulkDeleteCatalogItems, getTechWorkspaceSnapshot } from '@/lib/server/catalogStore';
+import {
+  bulkDeleteCatalogItems,
+  getCatalogErrorMeta,
+  getTechWorkspaceSnapshot,
+  requireFirebaseIdToken,
+} from '@/lib/server/catalogStore';
 
 export const runtime = 'nodejs';
 
@@ -20,7 +25,7 @@ export async function POST(req: Request) {
   };
 
   const ids = Array.isArray(body.ids)
-    ? body.ids.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 50000)
+    ? body.ids.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 5000)
     : undefined;
 
   const vendorStoreId =
@@ -38,16 +43,22 @@ export async function POST(req: Request) {
     );
   }
 
-  const result = bulkDeleteCatalogItems({
-    ids,
-    vendorStoreId,
-    onlyScraped,
-    deleteAll,
-  });
+  try {
+    const idToken = requireFirebaseIdToken(req);
+    const result = await bulkDeleteCatalogItems(idToken, {
+      ids,
+      vendorStoreId,
+      onlyScraped,
+      deleteAll,
+    });
 
-  return NextResponse.json({
-    deletedCount: result.deletedCount,
-    remainingCount: result.remainingCount,
-    snapshot: getTechWorkspaceSnapshot(),
-  });
+    return NextResponse.json({
+      deletedCount: result.deletedCount,
+      remainingCount: result.remainingCount,
+      snapshot: await getTechWorkspaceSnapshot(idToken),
+    });
+  } catch (err) {
+    const meta = getCatalogErrorMeta(err);
+    return NextResponse.json(meta.body, { status: meta.status });
+  }
 }

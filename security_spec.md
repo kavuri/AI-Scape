@@ -35,3 +35,19 @@
 | 10 | Oversized Array / Denial of Wallet | `CREATE /visitors/vis_<A>/generations/gen-1` | `optionsSummary` with 25 items (`> 9`) or `prompt` > 2000 chars | `PERMISSION_DENIED` |
 | 11 | Value Poisoning on Allowed Update Key | `UPDATE /visitors/vis_<A>` | `affectedKeys().hasOnly(['city', 'updatedAt'])` with `city: 12345` or 500-char string | `PERMISSION_DENIED` |
 | 12 | Terminal WorkOrder Tampering | `UPDATE /visitors/vis_<A>/workOrders/ord-1` | Updating a `WorkOrder` whose existing `status` is `'Completed'` or `'Cancelled'` | `PERMISSION_DENIED` |
+
+## 3. Nursery Catalog & Vendor Store Collections Invariants
+
+6. **Verified Admin Gate (`isCatalogAdmin()`)**:
+   - `/vendorStores/{storeId}`, `/vendorStores/{storeId}/items/{itemId}`, `/scraperLogs/{logId}`, and `/scraperSettings/default` require `request.auth != null && request.auth.token.email_verified == true` AND either `request.auth.token.email == 'sateesh.kavuri@gmail.com'` or membership in `/admins/$(request.auth.uid)`.
+   - Unverified email spoofing (`email_verified == false`) is strictly denied.
+   - `/admins/{uid}` is read-only for the matching `uid` and never client-writable.
+7. **Master Gate on Catalog Items**:
+   - Every `/vendorStores/{storeId}/items/{itemId}` write verifies `exists(/databases/$(database)/documents/vendorStores/$(storeId))` and `incoming().vendorStoreId == storeId`.
+   - `createdAt` is immutable on update and strictly checked against `request.time` on create; `updatedAt == request.time` on create and update.
+8. **Strict Bounds & Shadow Field Rejection**:
+   - All string fields, arrays (`breadcrumbs <= 30`, `features <= 40`, `benefits <= 25`, `careTips <= 25`, `faqs <= 25`, `proxyUrls <= 50`), and numbers (`price/mrp >= 0`, `minDelayMs/maxDelayMs 1000..45000`, `maxPagesPerCrawl 1..50000`) are bounded in `isValidVendorStore`, `isValidCatalogItem`, `isValidScraperLog`, and `isValidScraperSettings`.
+   - `scraperLogs` are append-only (`allow update: if false;`) and `scraperSettings` is locked to doc ID `'default'` with `allow list, delete: if false;`.
+9. **Collection Group Queries**:
+   - Cross-store `collectionGroup('items')` list queries require `isCatalogAdmin() && resource.data.vendorStoreId is string`.
+

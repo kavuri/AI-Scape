@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { isValidCsrfRequest, requireRole } from '@/lib/server/auth';
-import { getTechWorkspaceSnapshot } from '@/lib/server/catalogStore';
+import {
+  getCatalogErrorMeta,
+  getTechWorkspaceSnapshot,
+  requireFirebaseIdToken,
+} from '@/lib/server/catalogStore';
 import { scrapeNurseryUrl } from '@/lib/server/nurseryScraper';
 import type { ScrapedPlantCatalogItem, ScraperRunLog } from '@/lib/types';
 
@@ -59,31 +63,38 @@ export async function POST(req: Request) {
       ? Math.max(overrideMinDelayMs ?? 1000, Math.min(45000, Math.round(body.maxDelayMs)))
       : undefined;
 
-  const results: Array<{ url: string; item?: ScrapedPlantCatalogItem; log: ScraperRunLog }> = [];
+  try {
+    const idToken = requireFirebaseIdToken(req);
+    const results: Array<{ url: string; item?: ScrapedPlantCatalogItem; log: ScraperRunLog }> = [];
 
-  // Process URLs strictly sequentially so polite delays and proxy rotation take effect
-  for (const targetUrl of uniqueUrls) {
-    const res = await scrapeNurseryUrl({
-      url: targetUrl,
-      vendorStoreId,
-      overrideMinDelayMs,
-      overrideMaxDelayMs,
+    // Process URLs strictly sequentially so polite delays and proxy rotation take effect
+    for (const targetUrl of uniqueUrls) {
+      const res = await scrapeNurseryUrl({
+        idToken,
+        url: targetUrl,
+        vendorStoreId,
+        overrideMinDelayMs,
+        overrideMaxDelayMs,
+      });
+      results.push({ url: targetUrl, ...res });
+    }
+
+    const successCount = results.filter((r) => r.log.status === 'success').length;
+    const blockedCount = results.filter((r) => r.log.status === 'blocked_robots').length;
+    const errorCount = results.filter((r) => r.log.status === 'error').length;
+
+    return NextResponse.json({
+      summary: {
+        requested: uniqueUrls.length,
+        successCount,
+        blockedCount,
+        errorCount,
+      },
+      results,
+      snapshot: await getTechWorkspaceSnapshot(idToken),
     });
-    results.push({ url: targetUrl, ...res });
+  } catch (err) {
+    const meta = getCatalogErrorMeta(err);
+    return NextResponse.json(meta.body, { status: meta.status });
   }
-
-  const successCount = results.filter((r) => r.log.status === 'success').length;
-  const blockedCount = results.filter((r) => r.log.status === 'blocked_robots').length;
-  const errorCount = results.filter((r) => r.log.status === 'error').length;
-
-  return NextResponse.json({
-    summary: {
-      requested: uniqueUrls.length,
-      successCount,
-      blockedCount,
-      errorCount,
-    },
-    results,
-    snapshot: getTechWorkspaceSnapshot(),
-  });
 }

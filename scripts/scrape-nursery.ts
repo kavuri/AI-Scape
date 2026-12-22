@@ -2,7 +2,15 @@
 /**
  * Polite Plant Nursery Vendor Store Scraper & Crawler (CLI)
  *
+ * Writes directly to the shared Firestore catalog datastore using a Firebase
+ * Auth Google ID token belonging to the catalog owner/admin account.
+ *
  * Usage:
+ *   Set token via env var (recommended so it is not stored in shell history):
+ *     export FIREBASE_ID_TOKEN="<copy from Tech Console>"
+ *
+ *   Or pass --id-token="<token>".
+ *
  *   Single URL(s):
  *     npx tsx scripts/scrape-nursery.ts <url1> [url2 ...] [--store=<vendorStoreId>] [--min-delay=2500] [--max-delay=6000]
  *
@@ -14,9 +22,19 @@
  *
  *   Fast names/URLs-only sitemap import (skips prices, features, and care tips):
  *     npx tsx scripts/scrape-nursery.ts --crawl https://www.urvann.com --all --sitemap-only
+ *
+ *   One-time migration of legacy local data/nursery_catalog.json into Firestore:
+ *     npx tsx scripts/scrape-nursery.ts --migrate-local [--file=data/nursery_catalog.json]
  */
 
-import { getCatalogDbPath } from '../lib/server/catalogStore';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ScrapedPlantCatalogItem, VendorStore } from '../lib/types';
+import {
+  bulkUpsertCatalogItems,
+  ensureVendorStoreForUrl,
+  getCatalogDbPath,
+} from '../lib/server/catalogStore';
 import { crawlVendorWebsite, scrapeNurseryUrl } from '../lib/server/nurseryScraper';
 
 function parseArgs(argv: string[]) {
@@ -26,10 +44,13 @@ function parseArgs(argv: string[]) {
   let crawl = false;
   let fetchAll = false;
   let sitemapOnly = false;
+  let migrateLocal = false;
+  let migrateFile = 'data/nursery_catalog.json';
   let maxPages = 500;
   let startOffset = 0;
   let batchSize = 50;
   let vendorStoreId: string | undefined;
+  let idToken = process.env.FIREBASE_ID_TOKEN?.trim() || '';
 
   for (const arg of argv) {
     if (arg === '--crawl') {
@@ -41,6 +62,14 @@ function parseArgs(argv: string[]) {
     } else if (arg === '--sitemap-only') {
       crawl = true;
       sitemapOnly = true;
+    } else if (arg === '--migrate-local') {
+      migrateLocal = true;
+    } else if (arg.startsWith('--file=')) {
+      const val = arg.slice('--file='.length).trim();
+      if (val) migrateFile = val;
+    } else if (arg.startsWith('--id-token=')) {
+      const val = arg.slice('--id-token='.length).trim();
+      if (val) idToken = val;
     } else if (arg.startsWith('--max-pages=')) {
       const val = Number(arg.split('=')[1]);
       if (Number.isFinite(val) && val >= 1) maxPages = Math.min(50000, Math.round(val));
@@ -62,8 +91,9 @@ function parseArgs(argv: string[]) {
     } else if (arg === '--help' || arg === '-h') {
       console.log(
         'Usage:\n' +
-          '  npx tsx scripts/scrape-nursery.ts <url1> [url2 ...] [--store=<id>] [--min-delay=2500] [--max-delay=6000]\n' +
-          '  npx tsx scripts/scrape-nursery.ts --crawl <vendor-website-url> [--all | --max-pages=500] [--start=0] [--batch-size=50] [--sitemap-only] [--store=<id>] [--min-delay=2500] [--max-delay=6000]'
+          '  FIREBASE_ID_TOKEN="<token>" npx tsx scripts/scrape-nursery.ts <url1> [url2 ...] [--store=<id>] [--min-delay=2500] [--max-delay=6000]\n' +
+          '  FIREBASE_ID_TOKEN="<token>" npx tsx scripts/scrape-nursery.ts --crawl <vendor-website-url> [--all | --max-pages=500] [--start=0] [--batch-size=50] [--sitemap-only] [--store=<id>] [--min-delay=2500] [--max-delay=6000]\n' +
+          '  FIREBASE_ID_TOKEN="<token>" npx tsx scripts/scrape-nursery.ts --migrate-local [--file=data/nursery_catalog.json]'
       );
       process.exit(0);
     } else if (arg.startsWith('http://') || arg.startsWith('https://')) {
@@ -76,13 +106,93 @@ function parseArgs(argv: string[]) {
     crawl,
     fetchAll,
     sitemapOnly,
+    migrateLocal,
+    migrateFile,
     maxPages,
     startOffset,
     batchSize,
     vendorStoreId,
     minDelayMs,
     maxDelayMs,
+    idToken,
   };
+}
+
+function requireCliToken(token: string): string {
+  if (!token || token.length < 40) {
+    console.error(
+      'Missing Firebase ID token.\n' +
+        'Sign in with Google inside the AI Scape Tech Console, click "Copy CLI Token",\n' +
+        'and run again with FIREBASE_ID_TOKEN="<token>" (or --id-token="<token>").'
+    );
+    process.exit(1);
+  }
+  return token;
+}
+
+async function migrateLocalFile(idToken: string, filePath: string, batchSize: number) {
+  const resolved = path.resolve(process.cwd(), filePath);
+  if (!fs.existsSync(resolved)) {
+    console.error(`Local catalog file not found: ${resolved}`);
+    process.exit(1);
+  }
+
+  const raw = JSON.parse(fs.readFileSync(resolved, 'utf8')) as {
+    vendorStores?: VendorStore[];
+    items?: ScrapedPlantCatalogItem[];
+  };
+
+  const stores = Array.isArray(raw.vendorStores) ? raw.vendorStores : [];
+  const items = Array.isArray(raw.items) ? raw.items : [];
+  console.log(
+    `Migrating ${stores.length} vendor store(s) and ${items.length.toLocaleString('en-IN')} item(s) from ${resolved} -> ${getCatalogDbPath()}`
+  );
+
+  const storeMap = new Map<string, string>();
+  for (const st of stores) {
+    const ensured = await ensureVendorStoreForUrl(idToken, st.websiteUrl, st.id);
+    storeMap.set(st.id, ensured.id);
+    console.log(`  [store] ${ensured.name} (${ensured.id})`);
+  }
+
+  // Group items by target Firestore store ID
+  const byStore = new Map<string, ScrapedPlantCatalogItem[]>();
+  for (const item of items) {
+    if (!item || !item.sourceUrl) continue;
+    let targetStoreId = storeMap.get(item.vendorStoreId);
+    if (!targetStoreId) {
+      const ensured = await ensureVendorStoreForUrl(idToken, item.sourceUrl, item.vendorStoreId);
+      targetStoreId = ensured.id;
+      storeMap.set(item.vendorStoreId, targetStoreId);
+    }
+    const list = byStore.get(targetStoreId) || [];
+    list.push(item);
+    byStore.set(targetStoreId, list);
+  }
+
+  let totalUploaded = 0;
+  const chunkSize = Math.max(1, Math.min(50, batchSize));
+  for (const [targetStoreId, storeItems] of byStore.entries()) {
+    for (let i = 0; i < storeItems.length; i += chunkSize) {
+      const slice = storeItems.slice(i, i + chunkSize).map((item) => {
+        const {
+          id,
+          updatedAt: _updatedAt,
+          vendorStoreId: _vendorStoreId,
+          vendorStoreName: _vendorStoreName,
+          ...rest
+        } = item;
+        return { ...rest, id };
+      });
+      const res = await bulkUpsertCatalogItems(idToken, targetStoreId, slice);
+      totalUploaded += res.savedCount;
+      console.log(
+        `  [upload] ${targetStoreId}: ${Math.min(i + chunkSize, storeItems.length).toLocaleString('en-IN')}/${storeItems.length.toLocaleString('en-IN')} saved`
+      );
+    }
+  }
+
+  console.log(`\nMigration complete — uploaded ${totalUploaded.toLocaleString('en-IN')} catalog item(s) to Firestore.`);
 }
 
 async function main() {
@@ -91,21 +201,32 @@ async function main() {
     crawl,
     fetchAll,
     sitemapOnly,
+    migrateLocal,
+    migrateFile,
     maxPages,
     startOffset,
     batchSize,
     vendorStoreId,
     minDelayMs,
     maxDelayMs,
+    idToken,
   } = parseArgs(process.argv.slice(2));
+
+  if (migrateLocal) {
+    const token = requireCliToken(idToken);
+    await migrateLocalFile(token, migrateFile, batchSize);
+    return;
+  }
+
   if (urls.length === 0) {
     console.error(
-      'Please provide at least one nursery website or product URL.\n' +
-        'Example (full data): npx tsx scripts/scrape-nursery.ts --crawl https://www.urvann.com --all --min-delay=2500 --max-delay=6000'
+      'Please provide at least one nursery website or product URL (or pass --migrate-local).\n' +
+        'Example (full data): FIREBASE_ID_TOKEN="<token>" npx tsx scripts/scrape-nursery.ts --crawl https://www.urvann.com --all --min-delay=2500 --max-delay=6000'
     );
     process.exit(1);
   }
 
+  const token = requireCliToken(idToken);
   console.log(`AI Scape Vendor Store Scraper — DB: ${getCatalogDbPath()}`);
 
   if (crawl) {
@@ -116,6 +237,7 @@ async function main() {
     );
 
     const result = await crawlVendorWebsite({
+      idToken: token,
       seedUrl,
       vendorStoreId,
       maxPages,
@@ -169,6 +291,7 @@ async function main() {
     const url = urls[i];
     console.log(`\n[${i + 1}/${urls.length}] Checking ${url}`);
     const { item, log } = await scrapeNurseryUrl({
+      idToken: token,
       url,
       vendorStoreId,
       overrideMinDelayMs: minDelayMs,

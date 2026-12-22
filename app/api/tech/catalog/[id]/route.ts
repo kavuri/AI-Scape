@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server';
 import { isValidCsrfRequest, requireRole } from '@/lib/server/auth';
 import {
   deleteCatalogItem,
+  getCatalogErrorMeta,
   getTechWorkspaceSnapshot,
+  requireFirebaseIdToken,
   updateCatalogItemFields,
 } from '@/lib/server/catalogStore';
 import type { CatalogAvailabilityStatus, CatalogItemCategory } from '@/lib/types';
@@ -46,7 +48,7 @@ export async function PATCH(
   }
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-  const patch: Parameters<typeof updateCatalogItemFields>[1] = {};
+  const patch: Parameters<typeof updateCatalogItemFields>[2] = {};
 
   if (typeof body.productName === 'string' && body.productName.trim()) {
     patch.productName = body.productName.trim().slice(0, 200);
@@ -87,13 +89,23 @@ export async function PATCH(
   if (typeof body.idealSoilMix === 'string') {
     patch.idealSoilMix = body.idealSoilMix.trim().slice(0, 400);
   }
+  const vendorStoreId =
+    typeof body.vendorStoreId === 'string' && body.vendorStoreId.trim()
+      ? body.vendorStoreId.trim()
+      : undefined;
 
-  const updated = updateCatalogItemFields(id, patch);
-  if (!updated) {
-    return NextResponse.json({ error: 'Catalog item not found.' }, { status: 404 });
+  try {
+    const idToken = requireFirebaseIdToken(req);
+    const updated = await updateCatalogItemFields(idToken, id, patch, vendorStoreId);
+    if (!updated) {
+      return NextResponse.json({ error: 'Catalog item not found.' }, { status: 404 });
+    }
+
+    return NextResponse.json({ item: updated, snapshot: await getTechWorkspaceSnapshot(idToken) });
+  } catch (err) {
+    const meta = getCatalogErrorMeta(err);
+    return NextResponse.json(meta.body, { status: meta.status });
   }
-
-  return NextResponse.json({ item: updated, snapshot: getTechWorkspaceSnapshot() });
 }
 
 export async function DELETE(
@@ -112,10 +124,19 @@ export async function DELETE(
     return NextResponse.json({ error: 'Invalid catalog item ID.' }, { status: 400 });
   }
 
-  const deleted = deleteCatalogItem(id);
-  if (!deleted) {
-    return NextResponse.json({ error: 'Catalog item not found.' }, { status: 404 });
-  }
+  const url = new URL(req.url);
+  const vendorStoreId = url.searchParams.get('vendorStoreId') || undefined;
 
-  return NextResponse.json({ deleted: true, snapshot: getTechWorkspaceSnapshot() });
+  try {
+    const idToken = requireFirebaseIdToken(req);
+    const deleted = await deleteCatalogItem(idToken, id, vendorStoreId);
+    if (!deleted) {
+      return NextResponse.json({ error: 'Catalog item not found.' }, { status: 404 });
+    }
+
+    return NextResponse.json({ deleted: true, snapshot: await getTechWorkspaceSnapshot(idToken) });
+  } catch (err) {
+    const meta = getCatalogErrorMeta(err);
+    return NextResponse.json(meta.body, { status: meta.status });
+  }
 }

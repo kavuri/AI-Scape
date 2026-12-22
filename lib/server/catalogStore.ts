@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import type {
   CatalogAvailabilityStatus,
+  CatalogBenefit,
+  CatalogCareTip,
+  CatalogFaq,
+  CatalogItemCategory,
   ScrapedPlantCatalogItem,
   ScraperRunLog,
   ScraperSettings,
@@ -11,21 +13,53 @@ import type {
   VendorStore,
   VendorStoreWithStats,
 } from '@/lib/types';
+import firebaseConfig from '../../firebase-applet-config.json';
 
-interface CatalogDbFile {
-  vendorStores: VendorStore[];
-  items: ScrapedPlantCatalogItem[];
-  logs: ScraperRunLog[];
-  settings: ScraperSettings;
-  proxyCursor: number;
-}
+const PROJECT_ID = firebaseConfig.projectId;
+const DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
+const DB_ROOT = `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
+const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/${DB_ROOT}`;
+const FIRESTORE_DB_API = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/${DATABASE_ID}`;
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE_PATH = path.resolve(DATA_DIR, 'nursery_catalog.json');
+export const FIRESTORE_UPGRADE_URL = `https://console.firebase.google.com/project/${PROJECT_ID}/firestore/databases/${DATABASE_ID}/data?openUpgradeDialog=true`;
 
-if (!DB_FILE_PATH.startsWith(DATA_DIR + path.sep)) {
-  throw new Error('Invalid catalog database path configuration.');
-}
+const VALID_ITEM_CATEGORIES: ReadonlyArray<CatalogItemCategory> = [
+  'plant',
+  'pot',
+  'soil_mix',
+  'compost',
+  'fertilizer',
+  'seed',
+  'tool',
+  'decor',
+  'other',
+];
+
+const VALID_AVAILABILITIES: ReadonlyArray<CatalogAvailabilityStatus> = [
+  'In Stock',
+  'Low Stock',
+  'Out of Stock',
+  'Pre-Order',
+  'Unknown',
+];
+
+const VALID_DATA_ORIGINS: ReadonlyArray<VendorDataSourceType> = [
+  'scraped',
+  'vendor_direct',
+  'manual',
+];
+
+const VALID_LOG_STATUSES = ['success', 'blocked_robots', 'skipped_irrelevant', 'error'] as const;
+
+const VALID_EXTRACTION_METHODS: ReadonlyArray<ScrapedPlantCatalogItem['extractionMethod']> = [
+  'json_ld',
+  'dom_structured',
+  'gemini_ai',
+  'seed',
+  'vendor_feed',
+  'sitemap_index',
+  'storefront_api',
+];
 
 const DEFAULT_SETTINGS: ScraperSettings = {
   minDelayMs: 2500,
@@ -35,6 +69,153 @@ const DEFAULT_SETTINGS: ScraperSettings = {
   proxyRotationMode: 'round_robin',
   proxyUrls: [],
 };
+
+export class CatalogAuthError extends Error {
+  public readonly status: number;
+  public readonly code: 'FIREBASE_AUTH_REQUIRED' | 'PERMISSION_DENIED';
+  constructor(message: string, code: 'FIREBASE_AUTH_REQUIRED' | 'PERMISSION_DENIED' = 'FIREBASE_AUTH_REQUIRED', status = 401) {
+    super(message);
+    this.name = 'CatalogAuthError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export class CatalogQuotaError extends Error {
+  public readonly status = 429;
+  public readonly code = 'QUOTA_EXCEEDED';
+  public readonly upgradeUrl = FIRESTORE_UPGRADE_URL;
+  constructor(message: string) {
+    super(message);
+    this.name = 'CatalogQuotaError';
+  }
+}
+
+export function extractFirebaseBearerToken(req: Request): string | null {
+  const header = req.headers.get('authorization') || '';
+  if (!header.toLowerCase().startsWith('bearer ')) return null;
+  const token = header.slice(7).trim();
+  if (!token || token.length < 40) return null;
+  return token;
+}
+
+export function requireFirebaseIdToken(req: Request): string {
+  const token = extractFirebaseBearerToken(req);
+  if (!token) {
+    throw new CatalogAuthError(
+      'Please connect your Google account in the Tech Console to read and save catalog data in Firestore.',
+      'FIREBASE_AUTH_REQUIRED',
+      401
+    );
+  }
+  return token;
+}
+
+export function getCatalogDbPath(): string {
+  return `firestore://${PROJECT_ID}/${DATABASE_ID}`;
+}
+
+// ---------------------------------------------------------------------------
+// Firestore v1 REST Value Codec
+// ---------------------------------------------------------------------------
+type FirestoreValue =
+  | { nullValue: null }
+  | { booleanValue: boolean }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { timestampValue: string }
+  | { stringValue: string }
+  | { arrayValue: { values?: FirestoreValue[] } }
+  | { mapValue: { fields?: Record<string, FirestoreValue> } };
+
+interface FirestoreDocument {
+  name: string;
+  fields?: Record<string, FirestoreValue>;
+  createTime?: string;
+  updateTime?: string;
+}
+
+function toFirestoreValue(val: unknown): FirestoreValue {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { nullValue: null };
+    if (Number.isInteger(val) && Math.abs(val) <= Number.MAX_SAFE_INTEGER) {
+      return { integerValue: String(val) };
+    }
+    return { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.map((entry) => toFirestoreValue(entry)),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, FirestoreValue> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v === undefined) continue;
+      fields[k] = toFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function toFirestoreFields(obj: Record<string, unknown>): Record<string, FirestoreValue> {
+  const fields: Record<string, FirestoreValue> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined) continue;
+    fields[k] = toFirestoreValue(v);
+  }
+  return fields;
+}
+
+function fromFirestoreValue(fv: FirestoreValue | undefined): unknown {
+  if (!fv) return undefined;
+  if ('nullValue' in fv) return null;
+  if ('booleanValue' in fv) return fv.booleanValue;
+  if ('integerValue' in fv) return Number(fv.integerValue);
+  if ('doubleValue' in fv) return Number(fv.doubleValue);
+  if ('timestampValue' in fv) return fv.timestampValue;
+  if ('stringValue' in fv) return fv.stringValue;
+  if ('arrayValue' in fv) {
+    return (fv.arrayValue?.values || []).map((v) => fromFirestoreValue(v));
+  }
+  if ('mapValue' in fv) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fv.mapValue?.fields || {})) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function docToObject<T>(doc: FirestoreDocument): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(doc.fields || {})) {
+    out[k] = fromFirestoreValue(v);
+  }
+  return out as T;
+}
+
+function docIdFromName(name: string): string {
+  const parts = name.split('/');
+  return parts[parts.length - 1] || '';
+}
+
+function sanitizeDocId(raw: string, fallbackPrefix: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
+  return cleaned.length > 0 ? cleaned : `${fallbackPrefix}_${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function clampStr(val: unknown, maxLen: number, fallback = ''): string {
+  const s = typeof val === 'string' ? val.trim() : fallback;
+  return s.slice(0, maxLen);
+}
 
 function normalizeDomain(rawDomain: string): string {
   return rawDomain.trim().toLowerCase().replace(/^www\./, '');
@@ -57,8 +238,239 @@ function displayNameFromDomain(domain: string): string {
     .join(' ');
 }
 
-function createSeedVendorStore(): VendorStore {
-  const now = new Date().toISOString();
+function isQuotaErrorText(text: string): boolean {
+  const lower = text.toLowerCase();
+  return lower.includes('quota exceeded') || lower.includes('resource_exhausted');
+}
+
+async function firestoreFetch<T>(
+  idToken: string,
+  url: string,
+  init?: RequestInit & { allowNotFound?: boolean }
+): Promise<T | null> {
+  if (!idToken) {
+    throw new CatalogAuthError(
+      'Please connect your Google account in the Tech Console to access Firestore.'
+    );
+  }
+
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+    cache: 'no-store',
+  });
+
+  if (res.status === 404 && init?.allowNotFound) {
+    return null;
+  }
+
+  if (!res.ok) {
+    const rawText = await res.text().catch(() => '');
+    let errMsg = `Firestore request failed (${res.status}).`;
+    try {
+      const parsed = JSON.parse(rawText) as { error?: { message?: string; status?: string } };
+      if (parsed?.error?.message) errMsg = parsed.error.message;
+    } catch {
+      if (rawText) errMsg = rawText.slice(0, 300);
+    }
+
+    if (res.status === 429 || isQuotaErrorText(errMsg) || isQuotaErrorText(rawText)) {
+      throw new CatalogQuotaError(
+        `Firestore daily free-tier quota exceeded. Quota resets at midnight Pacific, or upgrade your database at ${FIRESTORE_UPGRADE_URL}`
+      );
+    }
+
+    if (res.status === 401) {
+      throw new CatalogAuthError(
+        'Your Google session expired. Please reconnect your Google account.',
+        'FIREBASE_AUTH_REQUIRED',
+        401
+      );
+    }
+
+    if (res.status === 403 || errMsg.toLowerCase().includes('insufficient permissions')) {
+      throw new CatalogAuthError(
+        'Access denied by Firestore security rules. Sign in with the verified owner Google account (sateesh.kavuri@gmail.com).',
+        'PERMISSION_DENIED',
+        403
+      );
+    }
+
+    throw new Error(errMsg);
+  }
+
+  if (res.status === 204) return null;
+  return (await res.json()) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Schema-Synchronized Payload Sanitizers (matching firestore.rules verbatim)
+// ---------------------------------------------------------------------------
+function sanitizeVendorStorePayload(store: Omit<VendorStore, 'createdAt' | 'updatedAt'>): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    id: sanitizeDocId(store.id, 'store'),
+    name: clampStr(store.name, 120, 'Vendor Store'),
+    domain: clampStr(store.domain, 160, 'example.com'),
+    websiteUrl: clampStr(store.websiteUrl, 400, 'https://example.com'),
+    dataSourceType: VALID_DATA_ORIGINS.includes(store.dataSourceType) ? store.dataSourceType : 'scraped',
+    isActive: Boolean(store.isActive),
+    isPreferred: Boolean(store.isPreferred),
+    crawlEnabled: Boolean(store.crawlEnabled),
+    maxPagesPerCrawl: Math.max(1, Math.min(50000, Math.round(store.maxPagesPerCrawl || 500))),
+  };
+  if (store.city !== undefined) payload.city = store.city ? clampStr(store.city, 120) : null;
+  if (store.contactEmail !== undefined) payload.contactEmail = store.contactEmail ? clampStr(store.contactEmail, 160) : null;
+  if (store.contactPhone !== undefined) payload.contactPhone = store.contactPhone ? clampStr(store.contactPhone, 40) : null;
+  if (store.paymentTerms !== undefined) payload.paymentTerms = store.paymentTerms ? clampStr(store.paymentTerms, 160) : null;
+  if (store.deliverySlaDays !== undefined) {
+    payload.deliverySlaDays =
+      store.deliverySlaDays === null
+        ? null
+        : Math.max(0, Math.min(60, Math.round(Number(store.deliverySlaDays) || 0)));
+  }
+  if (store.linkedContractId !== undefined) {
+    payload.linkedContractId = store.linkedContractId ? clampStr(store.linkedContractId, 128) : null;
+  }
+  if (store.directFeedEndpoint !== undefined) {
+    payload.directFeedEndpoint = store.directFeedEndpoint ? clampStr(store.directFeedEndpoint, 400) : null;
+  }
+  if (store.notes !== undefined) payload.notes = store.notes ? clampStr(store.notes, 1000) : null;
+  if (store.lastSyncedAt !== undefined) {
+    payload.lastSyncedAt = store.lastSyncedAt ? clampStr(store.lastSyncedAt, 40) : null;
+  }
+  return payload;
+}
+
+function sanitizeCatalogItemPayload(
+  item: Omit<ScrapedPlantCatalogItem, 'updatedAt'>
+): Record<string, unknown> {
+  const safePrice =
+    item.price === null || item.price === undefined || !Number.isFinite(Number(item.price))
+      ? null
+      : Math.max(0, Math.min(10000000, Number(item.price)));
+  const safeMrp =
+    item.mrp === null || item.mrp === undefined || !Number.isFinite(Number(item.mrp))
+      ? null
+      : Math.max(0, Math.min(10000000, Number(item.mrp)));
+
+  const breadcrumbs = Array.isArray(item.breadcrumbs)
+    ? item.breadcrumbs
+        .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+        .slice(0, 30)
+        .map((b) => b.trim().slice(0, 120))
+    : [];
+
+  const features = Array.isArray(item.features)
+    ? item.features
+        .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+        .slice(0, 40)
+        .map((f) => f.trim().slice(0, 200))
+    : [];
+
+  const benefits: CatalogBenefit[] = Array.isArray(item.benefits)
+    ? item.benefits
+        .filter((b): b is CatalogBenefit => Boolean(b && typeof b.title === 'string' && typeof b.detail === 'string'))
+        .slice(0, 25)
+        .map((b) => ({
+          title: b.title.trim().slice(0, 100),
+          detail: b.detail.trim().slice(0, 600),
+        }))
+    : [];
+
+  const careTips: CatalogCareTip[] = Array.isArray(item.careTips)
+    ? item.careTips
+        .filter((c): c is CatalogCareTip => Boolean(c && typeof c.topic === 'string' && typeof c.guidance === 'string'))
+        .slice(0, 25)
+        .map((c) => ({
+          topic: c.topic.trim().slice(0, 80),
+          guidance: c.guidance.trim().slice(0, 650),
+        }))
+    : [];
+
+  const faqs: CatalogFaq[] = Array.isArray(item.faqs)
+    ? item.faqs
+        .filter((f): f is CatalogFaq => Boolean(f && typeof f.question === 'string' && typeof f.answer === 'string'))
+        .slice(0, 25)
+        .map((f) => ({
+          question: f.question.trim().slice(0, 240),
+          answer: f.answer.trim().slice(0, 700),
+        }))
+    : [];
+
+  const sourceUrl = clampStr(item.sourceUrl, 1000, 'https://example.com');
+  const payload: Record<string, unknown> = {
+    id: sanitizeDocId(item.id, 'cat'),
+    vendorStoreId: sanitizeDocId(item.vendorStoreId, 'store'),
+    vendorStoreName: clampStr(item.vendorStoreName, 120, 'Vendor Store'),
+    dataOrigin: VALID_DATA_ORIGINS.includes(item.dataOrigin) ? item.dataOrigin : 'scraped',
+    sourceUrl: sourceUrl.length >= 8 ? sourceUrl : 'https://example.com',
+    sourceDomain: clampStr(item.sourceDomain, 160, 'example.com'),
+    productName: clampStr(item.productName, 300, 'Unnamed Product'),
+    category: VALID_ITEM_CATEGORIES.includes(item.category) ? item.category : 'other',
+    breadcrumbs,
+    price: safePrice,
+    mrp: safeMrp,
+    currency: clampStr(item.currency, 12, 'INR').toUpperCase(),
+    availability: VALID_AVAILABILITIES.includes(item.availability) ? item.availability : 'Unknown',
+    features,
+    description: clampStr(item.description, 8000, ''),
+    benefits,
+    careTips,
+    faqs,
+    extractionMethod: VALID_EXTRACTION_METHODS.includes(item.extractionMethod)
+      ? item.extractionMethod
+      : 'dom_structured',
+    scrapedAt: clampStr(item.scrapedAt, 40, new Date().toISOString()),
+  };
+
+  if (item.botanicalName !== undefined) {
+    payload.botanicalName = item.botanicalName ? clampStr(item.botanicalName, 200) : null;
+  }
+  if (item.potOrBagSize !== undefined) {
+    payload.potOrBagSize = item.potOrBagSize ? clampStr(item.potOrBagSize, 120) : null;
+  }
+  if (item.imageUrl !== undefined) {
+    payload.imageUrl = item.imageUrl ? clampStr(item.imageUrl, 1000) : null;
+  }
+  if (item.idealSoilMix !== undefined) {
+    payload.idealSoilMix = item.idealSoilMix ? clampStr(item.idealSoilMix, 1000) : null;
+  }
+
+  return payload;
+}
+
+function sanitizeLogPayload(log: ScraperRunLog): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    id: sanitizeDocId(log.id, 'log'),
+    url: clampStr(log.url, 1000, 'https://example.com'),
+    domain: clampStr(log.domain, 160, 'example.com'),
+    status: (VALID_LOG_STATUSES as readonly string[]).includes(log.status) ? log.status : 'error',
+    delayAppliedMs: Math.max(0, Math.min(120000, Math.round(log.delayAppliedMs || 0))),
+    proxyUsed: clampStr(log.proxyUsed, 200, 'Direct (no proxy configured)'),
+    robotsAllowed: Boolean(log.robotsAllowed),
+    message: clampStr(log.message, 1000, ''),
+    startedAt: clampStr(log.startedAt, 40, new Date().toISOString()),
+    finishedAt: clampStr(log.finishedAt, 40, new Date().toISOString()),
+  };
+  if (log.vendorStoreId) payload.vendorStoreId = clampStr(log.vendorStoreId, 128);
+  if (log.vendorStoreName) payload.vendorStoreName = clampStr(log.vendorStoreName, 120);
+  if (typeof log.httpStatus === 'number' && Number.isFinite(log.httpStatus)) {
+    payload.httpStatus = Math.max(0, Math.min(599, Math.round(log.httpStatus)));
+  }
+  if (log.extractionMethod) payload.extractionMethod = clampStr(log.extractionMethod, 24);
+  if (log.productId) payload.productId = clampStr(log.productId, 128);
+  if (log.productName) payload.productName = clampStr(log.productName, 300);
+  return payload;
+}
+
+// ---------------------------------------------------------------------------
+// Seed Helpers (explicit user action only; <= 2 docs)
+// ---------------------------------------------------------------------------
+function createSeedVendorStore(): Omit<VendorStore, 'createdAt' | 'updatedAt'> {
   return {
     id: 'store_urvann_com',
     name: 'Urvann Online Nursery',
@@ -72,17 +484,14 @@ function createSeedVendorStore(): VendorStore {
     deliverySlaDays: 2,
     linkedContractId: null,
     crawlEnabled: true,
-    maxPagesPerCrawl: 6,
+    maxPagesPerCrawl: 500,
     notes:
-      'Reference nursery store seeded from your Marigold / Genda example. Can be switched to Vendor Direct Feed once vendor shares API/CSV pricing.',
-    lastSyncedAt: now,
-    createdAt: now,
-    updatedAt: now,
+      'Reference nursery store. Crawl full product data or switch to Vendor Direct Feed once vendor shares API/CSV pricing.',
+    lastSyncedAt: new Date().toISOString(),
   };
 }
 
-function createSeedMarigoldItem(): ScrapedPlantCatalogItem {
-  const now = new Date().toISOString();
+function createSeedMarigoldItem(): Omit<ScrapedPlantCatalogItem, 'updatedAt'> {
   return {
     id: 'cat_marigold_genda_4in',
     vendorStoreId: 'store_urvann_com',
@@ -93,13 +502,7 @@ function createSeedMarigoldItem(): ScrapedPlantCatalogItem {
     productName: 'Marigold / Genda (Any Colour) in 4 Inch Nursery Bag',
     botanicalName: 'Tagetes (Asteraceae)',
     category: 'plant',
-    breadcrumbs: [
-      'Home',
-      'Plants',
-      'By Pot Type',
-      'In Nursery Bags',
-      'Marigold / Genda (Any Colour) in 4 Inch Nursery Bag',
-    ],
+    breadcrumbs: ['Home', 'Plants', 'By Pot Type', 'In Nursery Bags', 'Marigold / Genda'],
     price: 49,
     mrp: 79,
     currency: 'INR',
@@ -114,57 +517,23 @@ function createSeedMarigoldItem(): ScrapedPlantCatalogItem {
       'Ornamental plant',
     ],
     description:
-      'The Marigold plant is also called Tagetes botanically and is a genus of annual plants in the family Asteraceae. Native to Mexico with pinnate green leaves, its blooms naturally occur in golden, orange, yellow, and white colors, often with maroon highlights. Widely used in Indian gardens and pooja ceremonies.',
+      'The Marigold plant (Tagetes) is an annual flowering plant widely used in Indian gardens and pooja ceremonies.',
     benefits: [
-      {
-        title: 'Ornamental',
-        detail: 'Comes in vibrant shades known for cheerful, sunny blooms.',
-      },
-      {
-        title: 'Attract Pollinators',
-        detail: 'Attracts butterflies, bees, and beneficial insects that promote biodiversity.',
-      },
-      {
-        title: 'Low Maintenance',
-        detail: 'Easy to care for in tropical and subtropical Indian climates with regular watering and light pruning.',
-      },
-      {
-        title: 'Pest Repellant',
-        detail: 'Emits a scent that naturally deters many common garden pests.',
-      },
+      { title: 'Ornamental', detail: 'Vibrant shades known for cheerful, sunny blooms.' },
+      { title: 'Attract Pollinators', detail: 'Attracts butterflies, bees, and beneficial insects.' },
+      { title: 'Low Maintenance', detail: 'Easy to care for in tropical and subtropical climates.' },
+      { title: 'Pest Repellant', detail: 'Emits a scent that naturally deters common garden pests.' },
     ],
     careTips: [
-      {
-        topic: 'Watering',
-        guidance: 'Keep soil moist during the growing season. Water consistently but avoid water-logging.',
-      },
-      {
-        topic: 'Light',
-        guidance: 'Loves bright sunlight for at least 6–7 hours a day.',
-      },
-      {
-        topic: 'Placement',
-        guidance: 'Outdoor plant — keep in a sunny balcony or garden area with good airflow.',
-      },
-      {
-        topic: 'Fertilization',
-        guidance: 'Add nitrogen and phosphorus, dry banana peels, or vermicompost every 2 weeks.',
-      },
-      {
-        topic: 'Pruning',
-        guidance: 'Prune regularly to encourage branching and fuller blooms.',
-      },
-      {
-        topic: 'Pest Control',
-        guidance: 'Spray neem oil solution every 2 weeks as a precautionary measure.',
-      },
+      { topic: 'Watering', guidance: 'Keep soil moist during growing season; avoid water-logging.' },
+      { topic: 'Light', guidance: 'Needs bright sunlight for at least 6–7 hours a day.' },
+      { topic: 'Placement', guidance: 'Outdoor plant — sunny balcony or garden area.' },
+      { topic: 'Fertilization', guidance: 'Add nitrogen, phosphorus, or vermicompost every 2 weeks.' },
+      { topic: 'Pruning', guidance: 'Prune regularly to encourage branching and blooms.' },
+      { topic: 'Pest Control', guidance: 'Spray neem oil solution every 2 weeks.' },
     ],
     idealSoilMix: 'Garden Soil (35%) + Cocopeat (30%) + Vermicompost (30%) + Neem Khali (5%)',
     faqs: [
-      {
-        question: 'What are the common colors of Marigold plants?',
-        answer: 'Marigold plants commonly have flowers in shades of red, maroon, yellow, and golden.',
-      },
       {
         question: 'Can I grow Marigold indoors?',
         answer: 'No, Marigold needs strong direct sunlight and a well-ventilated outdoor environment.',
@@ -173,17 +542,122 @@ function createSeedMarigoldItem(): ScrapedPlantCatalogItem {
         question: 'How often should I water my Marigold plant?',
         answer: 'Check if the topmost layer of soil feels dry and water accordingly.',
       },
-      {
-        question: 'Can I grow Marigold in cold climates?',
-        answer: 'Marigold thrives in India’s cool winter season with bright daytime sun.',
-      },
     ],
     extractionMethod: 'seed',
-    scrapedAt: now,
-    updatedAt: now,
+    scrapedAt: new Date().toISOString(),
   };
 }
 
+// ---------------------------------------------------------------------------
+// Low-level Firestore REST Query / Commit Helpers
+// ---------------------------------------------------------------------------
+interface RunQueryRow {
+  document?: FirestoreDocument;
+}
+
+interface RunAggregationRow {
+  result?: {
+    aggregateFields?: Record<string, { integerValue?: string }>;
+  };
+}
+
+async function runStructuredQuery(
+  idToken: string,
+  parentPath: string,
+  structuredQuery: Record<string, unknown>
+): Promise<FirestoreDocument[]> {
+  const url = parentPath ? `${FIRESTORE_BASE}/${parentPath}:runQuery` : `${FIRESTORE_BASE}:runQuery`;
+  const rows = await firestoreFetch<RunQueryRow[]>(idToken, url, {
+    method: 'POST',
+    body: JSON.stringify({ structuredQuery }),
+  });
+  if (!Array.isArray(rows)) return [];
+  return rows.map((r) => r.document).filter((d): d is FirestoreDocument => Boolean(d));
+}
+
+async function countSubcollectionDocs(
+  idToken: string,
+  parentPath: string,
+  collectionId: string,
+  filters: Array<Record<string, unknown>>
+): Promise<number> {
+  const where =
+    filters.length === 1
+      ? filters[0]
+      : {
+          compositeFilter: {
+            op: 'AND',
+            filters,
+          },
+        };
+
+  try {
+    const rows = await firestoreFetch<RunAggregationRow[]>(
+      idToken,
+      `${FIRESTORE_BASE}/${parentPath}:runAggregationQuery`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          structuredAggregationQuery: {
+            structuredQuery: {
+              from: [{ collectionId }],
+              where,
+            },
+            aggregations: [{ alias: 'total', count: {} }],
+          },
+        }),
+      }
+    );
+    const val = rows?.[0]?.result?.aggregateFields?.total?.integerValue;
+    return val ? Number(val) : 0;
+  } catch (err) {
+    if (err instanceof CatalogAuthError || err instanceof CatalogQuotaError) throw err;
+    return 0;
+  }
+}
+
+async function commitWrites(
+  idToken: string,
+  writes: Array<Record<string, unknown>>
+): Promise<void> {
+  const CHUNK_SIZE = 50;
+  for (let i = 0; i < writes.length; i += CHUNK_SIZE) {
+    const slice = writes.slice(i, i + CHUNK_SIZE);
+    await firestoreFetch(idToken, `${FIRESTORE_BASE}:commit`, {
+      method: 'POST',
+      body: JSON.stringify({ writes: slice }),
+    });
+  }
+}
+
+async function batchGetExistingDocNames(
+  idToken: string,
+  docNames: string[]
+): Promise<Set<string>> {
+  const found = new Set<string>();
+  const CHUNK_SIZE = 100;
+  for (let i = 0; i < docNames.length; i += CHUNK_SIZE) {
+    const slice = docNames.slice(i, i + CHUNK_SIZE);
+    const rows = await firestoreFetch<Array<{ found?: FirestoreDocument; missing?: string }>>(
+      idToken,
+      `${FIRESTORE_BASE}:batchGet`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ documents: slice }),
+      }
+    );
+    if (Array.isArray(rows)) {
+      for (const r of rows) {
+        if (r.found?.name) found.add(r.found.name);
+      }
+    }
+  }
+  return found;
+}
+
+// ---------------------------------------------------------------------------
+// Proxy Helpers (env proxies never stored in Firestore)
+// ---------------------------------------------------------------------------
 function getEnvProxyUrls(): string[] {
   const raw = process.env.SCRAPER_PROXY_URLS || '';
   return raw
@@ -203,179 +677,142 @@ export function maskProxyUrl(proxyUrl: string): string {
   }
 }
 
-function migrateDbShape(parsed: Partial<CatalogDbFile>): { db: CatalogDbFile; mutated: boolean } {
-  let mutated = false;
-  const vendorStores: VendorStore[] = Array.isArray(parsed.vendorStores)
-    ? [...parsed.vendorStores]
-    : [];
-  if (!Array.isArray(parsed.vendorStores)) mutated = true;
-
-  const rawItems = Array.isArray(parsed.items) ? parsed.items : [createSeedMarigoldItem()];
-  if (!Array.isArray(parsed.items)) mutated = true;
-
-  const storeByNormDomain = new Map<string, VendorStore>();
-  for (const st of vendorStores) {
-    storeByNormDomain.set(normalizeDomain(st.domain), st);
-  }
-
-  const now = new Date().toISOString();
-  const items: ScrapedPlantCatalogItem[] = rawItems.map((item) => {
-    const norm = normalizeDomain(item.sourceDomain || 'urvann.com');
-    let matched =
-      (item.vendorStoreId && vendorStores.find((s) => s.id === item.vendorStoreId)) ||
-      storeByNormDomain.get(norm);
-
-    if (!matched) {
-      mutated = true;
-      matched =
-        norm === 'urvann.com'
-          ? createSeedVendorStore()
-          : {
-              id: storeIdFromDomain(norm),
-              name: displayNameFromDomain(norm),
-              domain: item.sourceDomain || norm,
-              websiteUrl: `https://${item.sourceDomain || norm}`,
-              dataSourceType: 'scraped',
-              isActive: true,
-              isPreferred: false,
-              crawlEnabled: true,
-              maxPagesPerCrawl: 6,
-              lastSyncedAt: item.scrapedAt || now,
-              createdAt: now,
-              updatedAt: now,
-            };
-      vendorStores.push(matched);
-      storeByNormDomain.set(norm, matched);
-    }
-
-    if (!item.vendorStoreId || !item.vendorStoreName || !item.dataOrigin) {
-      mutated = true;
-      return {
-        ...item,
-        vendorStoreId: matched.id,
-        vendorStoreName: matched.name,
-        dataOrigin: item.dataOrigin || matched.dataSourceType || 'scraped',
-      };
-    }
-    return item;
+// ---------------------------------------------------------------------------
+// Vendor Stores API (Firestore-backed)
+// ---------------------------------------------------------------------------
+async function fetchRawVendorStores(idToken: string): Promise<VendorStore[]> {
+  const docs = await runStructuredQuery(idToken, '', {
+    from: [{ collectionId: 'vendorStores' }],
+    where: {
+      fieldFilter: {
+        field: { fieldPath: 'isActive' },
+        op: 'IN',
+        value: {
+          arrayValue: {
+            values: [{ booleanValue: true }, { booleanValue: false }],
+          },
+        },
+      },
+    },
+    limit: 200,
   });
+  return docs.map((d) => docToObject<VendorStore>(d));
+}
 
-  if (vendorStores.length === 0) {
-    mutated = true;
-    vendorStores.push(createSeedVendorStore());
-  }
+async function computeStoreStats(
+  idToken: string,
+  store: VendorStore
+): Promise<VendorStoreWithStats> {
+  const parentPath = `vendorStores/${store.id}`;
+  const storeFilter = {
+    fieldFilter: {
+      field: { fieldPath: 'vendorStoreId' },
+      op: 'EQUAL',
+      value: { stringValue: store.id },
+    },
+  };
+
+  const [itemCount, inStockCount, outOfStockCount, scrapedCount, directCount] = await Promise.all([
+    countSubcollectionDocs(idToken, parentPath, 'items', [storeFilter]),
+    countSubcollectionDocs(idToken, parentPath, 'items', [
+      storeFilter,
+      {
+        fieldFilter: {
+          field: { fieldPath: 'availability' },
+          op: 'EQUAL',
+          value: { stringValue: 'In Stock' },
+        },
+      },
+    ]),
+    countSubcollectionDocs(idToken, parentPath, 'items', [
+      storeFilter,
+      {
+        fieldFilter: {
+          field: { fieldPath: 'availability' },
+          op: 'EQUAL',
+          value: { stringValue: 'Out of Stock' },
+        },
+      },
+    ]),
+    countSubcollectionDocs(idToken, parentPath, 'items', [
+      storeFilter,
+      {
+        fieldFilter: {
+          field: { fieldPath: 'dataOrigin' },
+          op: 'EQUAL',
+          value: { stringValue: 'scraped' },
+        },
+      },
+    ]),
+    countSubcollectionDocs(idToken, parentPath, 'items', [
+      storeFilter,
+      {
+        fieldFilter: {
+          field: { fieldPath: 'dataOrigin' },
+          op: 'EQUAL',
+          value: { stringValue: 'vendor_direct' },
+        },
+      },
+    ]),
+  ]);
 
   return {
-    db: {
-      vendorStores,
-      items,
-      logs: Array.isArray(parsed.logs) ? parsed.logs : [],
-      settings: {
-        ...DEFAULT_SETTINGS,
-        ...(parsed.settings || {}),
-        proxyUrls: Array.isArray(parsed.settings?.proxyUrls) ? parsed.settings.proxyUrls : [],
-      },
-      proxyCursor: typeof parsed.proxyCursor === 'number' ? parsed.proxyCursor : 0,
-    },
-    mutated,
+    ...store,
+    itemCount,
+    inStockCount,
+    outOfStockCount,
+    scrapedCount,
+    directCount,
   };
 }
 
-function loadDb(): CatalogDbFile {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    if (fs.existsSync(DB_FILE_PATH)) {
-      const raw = fs.readFileSync(DB_FILE_PATH, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<CatalogDbFile>;
-      const { db, mutated } = migrateDbShape(parsed);
-      if (mutated) saveDb(db);
-      return db;
-    }
-  } catch (err) {
-    console.warn('[catalogStore] Re-initializing catalog database:', err);
-  }
-
-  const seed: CatalogDbFile = {
-    vendorStores: [createSeedVendorStore()],
-    items: [createSeedMarigoldItem()],
-    logs: [],
-    settings: { ...DEFAULT_SETTINGS },
-    proxyCursor: 0,
-  };
-  saveDb(seed);
-  return seed;
+export async function listVendorStores(idToken: string): Promise<VendorStoreWithStats[]> {
+  const stores = await fetchRawVendorStores(idToken);
+  const withStats = await Promise.all(stores.map((st) => computeStoreStats(idToken, st)));
+  return withStats.sort((a, b) => {
+    if (a.isPreferred !== b.isPreferred) return a.isPreferred ? -1 : 1;
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
 }
 
-function saveDb(db: CatalogDbFile): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmpPath = path.resolve(DATA_DIR, `nursery_catalog.${process.pid}.tmp`);
-  if (!tmpPath.startsWith(DATA_DIR + path.sep)) {
-    throw new Error('Invalid temporary database path.');
-  }
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpPath, DB_FILE_PATH);
+export async function getVendorStoreById(
+  idToken: string,
+  id: string
+): Promise<VendorStore | null> {
+  const safeId = sanitizeDocId(id, 'store');
+  const doc = await firestoreFetch<FirestoreDocument>(
+    idToken,
+    `${FIRESTORE_BASE}/vendorStores/${safeId}`,
+    { allowNotFound: true }
+  );
+  return doc ? docToObject<VendorStore>(doc) : null;
 }
 
-export function getCatalogDbPath(): string {
-  return DB_FILE_PATH;
-}
-
-function attachStoreStats(db: CatalogDbFile): VendorStoreWithStats[] {
-  return db.vendorStores
-    .map((store) => {
-      const storeItems = db.items.filter((i) => i.vendorStoreId === store.id);
-      return {
-        ...store,
-        itemCount: storeItems.length,
-        inStockCount: storeItems.filter((i) => i.availability === 'In Stock').length,
-        outOfStockCount: storeItems.filter((i) => i.availability === 'Out of Stock').length,
-        scrapedCount: storeItems.filter((i) => i.dataOrigin === 'scraped').length,
-        directCount: storeItems.filter((i) => i.dataOrigin === 'vendor_direct').length,
-      };
-    })
-    .sort((a, b) => {
-      if (a.isPreferred !== b.isPreferred) return a.isPreferred ? -1 : 1;
-      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
-}
-
-export function listVendorStores(): VendorStoreWithStats[] {
-  return attachStoreStats(loadDb());
-}
-
-export function getVendorStoreById(id: string): VendorStore | null {
-  const db = loadDb();
-  return db.vendorStores.find((s) => s.id === id) || null;
-}
-
-export function ensureVendorStoreForUrl(
+export async function ensureVendorStoreForUrl(
+  idToken: string,
   rawUrl: string,
   preferredStoreId?: string
-): VendorStore {
-  const db = loadDb();
+): Promise<VendorStore> {
   if (preferredStoreId) {
-    const existing = db.vendorStores.find((s) => s.id === preferredStoreId);
+    const existing = await getVendorStoreById(idToken, preferredStoreId);
     if (existing) return existing;
   }
 
   const parsed = new URL(rawUrl);
   const host = parsed.hostname.toLowerCase();
   const norm = normalizeDomain(host);
-  const existingByDomain = db.vendorStores.find((s) => normalizeDomain(s.domain) === norm);
+  const stores = await fetchRawVendorStores(idToken);
+  const existingByDomain = stores.find((s) => normalizeDomain(s.domain) === norm);
   if (existingByDomain) return existingByDomain;
 
-  const now = new Date().toISOString();
   const baseId = storeIdFromDomain(norm);
-  const id = db.vendorStores.some((s) => s.id === baseId)
+  const id = stores.some((s) => s.id === baseId)
     ? `${baseId}_${crypto.randomBytes(2).toString('hex')}`
     : baseId;
 
-  const created: VendorStore = {
+  const now = new Date().toISOString();
+  const createdBase = sanitizeVendorStorePayload({
     id,
     name: displayNameFromDomain(host),
     domain: host,
@@ -386,79 +823,107 @@ export function ensureVendorStoreForUrl(
     crawlEnabled: true,
     maxPagesPerCrawl: 500,
     lastSyncedAt: null,
+  });
+
+  await commitWrites(idToken, [
+    {
+      update: {
+        name: `${DB_ROOT}/vendorStores/${id}`,
+        fields: toFirestoreFields(createdBase),
+      },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    },
+  ]);
+
+  return {
+    ...(createdBase as unknown as VendorStore),
     createdAt: now,
     updatedAt: now,
   };
-  db.vendorStores.push(created);
-  saveDb(db);
-  return created;
 }
 
-export function createVendorStore(input: {
-  name: string;
-  websiteUrl: string;
-  dataSourceType?: VendorDataSourceType;
-  isActive?: boolean;
-  isPreferred?: boolean;
-  city?: string;
-  contactEmail?: string;
-  contactPhone?: string;
-  paymentTerms?: string;
-  deliverySlaDays?: number;
-  linkedContractId?: string | null;
-  crawlEnabled?: boolean;
-  maxPagesPerCrawl?: number;
-  directFeedEndpoint?: string;
-  notes?: string;
-}): VendorStore {
-  const db = loadDb();
+export async function createVendorStore(
+  idToken: string,
+  input: {
+    name: string;
+    websiteUrl: string;
+    dataSourceType?: VendorDataSourceType;
+    isActive?: boolean;
+    isPreferred?: boolean;
+    city?: string;
+    contactEmail?: string;
+    contactPhone?: string;
+    paymentTerms?: string;
+    deliverySlaDays?: number;
+    linkedContractId?: string | null;
+    crawlEnabled?: boolean;
+    maxPagesPerCrawl?: number;
+    directFeedEndpoint?: string;
+    notes?: string;
+  }
+): Promise<VendorStore> {
+  const stores = await fetchRawVendorStores(idToken);
   const parsed = new URL(input.websiteUrl);
   const host = parsed.hostname.toLowerCase();
   const norm = normalizeDomain(host);
-  const now = new Date().toISOString();
 
-  const existing = db.vendorStores.find((s) => normalizeDomain(s.domain) === norm);
+  const existing = stores.find((s) => normalizeDomain(s.domain) === norm);
   if (existing) {
     throw new Error(`A vendor store for ${host} already exists ("${existing.name}").`);
   }
 
   const baseId = storeIdFromDomain(norm);
-  const id = db.vendorStores.some((s) => s.id === baseId)
+  const id = stores.some((s) => s.id === baseId)
     ? `${baseId}_${crypto.randomBytes(2).toString('hex')}`
     : baseId;
 
-  const created: VendorStore = {
+  const createdBase = sanitizeVendorStorePayload({
     id,
-    name: input.name.trim().slice(0, 120),
+    name: input.name,
     domain: host,
     websiteUrl: `${parsed.protocol}//${host}`,
     dataSourceType: input.dataSourceType || 'scraped',
     isActive: input.isActive ?? true,
     isPreferred: input.isPreferred ?? false,
-    city: input.city?.trim().slice(0, 80) || undefined,
-    contactEmail: input.contactEmail?.trim().slice(0, 120) || undefined,
-    contactPhone: input.contactPhone?.trim().slice(0, 32) || undefined,
-    paymentTerms: input.paymentTerms?.trim().slice(0, 120) || undefined,
-    deliverySlaDays:
-      input.deliverySlaDays !== undefined
-        ? Math.max(0, Math.min(60, Math.round(input.deliverySlaDays)))
-        : undefined,
-    linkedContractId: input.linkedContractId || null,
+    city: input.city,
+    contactEmail: input.contactEmail,
+    contactPhone: input.contactPhone,
+    paymentTerms: input.paymentTerms,
+    deliverySlaDays: input.deliverySlaDays,
+    linkedContractId: input.linkedContractId ?? null,
     crawlEnabled: input.crawlEnabled ?? true,
-    maxPagesPerCrawl: Math.max(1, Math.min(50000, Math.round(input.maxPagesPerCrawl ?? 500))),
-    directFeedEndpoint: input.directFeedEndpoint?.trim().slice(0, 300) || undefined,
-    notes: input.notes?.trim().slice(0, 600) || undefined,
+    maxPagesPerCrawl: input.maxPagesPerCrawl ?? 500,
+    directFeedEndpoint: input.directFeedEndpoint,
+    notes: input.notes,
     lastSyncedAt: null,
+  });
+
+  await commitWrites(idToken, [
+    {
+      update: {
+        name: `${DB_ROOT}/vendorStores/${id}`,
+        fields: toFirestoreFields(createdBase),
+      },
+      updateTransforms: [
+        { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+        { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+      ],
+    },
+  ]);
+
+  const now = new Date().toISOString();
+  return {
+    ...(createdBase as unknown as VendorStore),
     createdAt: now,
     updatedAt: now,
   };
-
-  db.vendorStores.push(created);
-  saveDb(db);
-  return created;
 }
 
-export function updateVendorStore(
+export async function updateVendorStore(
+  idToken: string,
   id: string,
   patch: Partial<
     Pick<
@@ -481,12 +946,10 @@ export function updateVendorStore(
       | 'lastSyncedAt'
     >
   >
-): VendorStore | null {
-  const db = loadDb();
-  const idx = db.vendorStores.findIndex((s) => s.id === id);
-  if (idx < 0) return null;
+): Promise<VendorStore | null> {
+  const prev = await getVendorStoreById(idToken, id);
+  if (!prev) return null;
 
-  const prev = db.vendorStores[idx];
   let domain = prev.domain;
   let websiteUrl = prev.websiteUrl;
   if (patch.websiteUrl) {
@@ -500,104 +963,94 @@ export function updateVendorStore(
       ? patch.name.trim().slice(0, 120)
       : prev.name;
 
-  const updated: VendorStore = {
-    ...prev,
+  const updatedFields: Record<string, unknown> = {
     name: nextName,
-    domain,
-    websiteUrl,
-    ...(patch.dataSourceType ? { dataSourceType: patch.dataSourceType } : {}),
-    ...(typeof patch.isActive === 'boolean' ? { isActive: patch.isActive } : {}),
-    ...(typeof patch.isPreferred === 'boolean' ? { isPreferred: patch.isPreferred } : {}),
-    ...(patch.city !== undefined ? { city: patch.city?.trim().slice(0, 80) || undefined } : {}),
-    ...(patch.contactEmail !== undefined
-      ? { contactEmail: patch.contactEmail?.trim().slice(0, 120) || undefined }
-      : {}),
-    ...(patch.contactPhone !== undefined
-      ? { contactPhone: patch.contactPhone?.trim().slice(0, 32) || undefined }
-      : {}),
-    ...(patch.paymentTerms !== undefined
-      ? { paymentTerms: patch.paymentTerms?.trim().slice(0, 120) || undefined }
-      : {}),
-    ...(patch.deliverySlaDays !== undefined
-      ? { deliverySlaDays: Math.max(0, Math.min(60, Math.round(patch.deliverySlaDays))) }
-      : {}),
-    ...(patch.linkedContractId !== undefined
-      ? { linkedContractId: patch.linkedContractId || null }
-      : {}),
-    ...(typeof patch.crawlEnabled === 'boolean' ? { crawlEnabled: patch.crawlEnabled } : {}),
-    ...(patch.maxPagesPerCrawl !== undefined
-      ? { maxPagesPerCrawl: Math.max(1, Math.min(50000, Math.round(patch.maxPagesPerCrawl))) }
-      : {}),
-    ...(patch.directFeedEndpoint !== undefined
-      ? { directFeedEndpoint: patch.directFeedEndpoint?.trim().slice(0, 300) || undefined }
-      : {}),
-    ...(patch.notes !== undefined ? { notes: patch.notes?.trim().slice(0, 600) || undefined } : {}),
-    ...(patch.lastSyncedAt !== undefined ? { lastSyncedAt: patch.lastSyncedAt } : {}),
-    updatedAt: new Date().toISOString(),
+    domain: clampStr(domain, 160),
+    websiteUrl: clampStr(websiteUrl, 400),
   };
-
-  db.vendorStores[idx] = updated;
-
-  // Keep denormalized store name synchronized on existing catalog items
-  if (nextName !== prev.name) {
-    db.items = db.items.map((item) =>
-      item.vendorStoreId === id ? { ...item, vendorStoreName: nextName } : item
-    );
+  if (patch.dataSourceType && VALID_DATA_ORIGINS.includes(patch.dataSourceType)) {
+    updatedFields.dataSourceType = patch.dataSourceType;
+  }
+  if (typeof patch.isActive === 'boolean') updatedFields.isActive = patch.isActive;
+  if (typeof patch.isPreferred === 'boolean') updatedFields.isPreferred = patch.isPreferred;
+  if (patch.city !== undefined) updatedFields.city = patch.city ? clampStr(patch.city, 120) : null;
+  if (patch.contactEmail !== undefined) {
+    updatedFields.contactEmail = patch.contactEmail ? clampStr(patch.contactEmail, 160) : null;
+  }
+  if (patch.contactPhone !== undefined) {
+    updatedFields.contactPhone = patch.contactPhone ? clampStr(patch.contactPhone, 40) : null;
+  }
+  if (patch.paymentTerms !== undefined) {
+    updatedFields.paymentTerms = patch.paymentTerms ? clampStr(patch.paymentTerms, 160) : null;
+  }
+  if (patch.deliverySlaDays !== undefined) {
+    updatedFields.deliverySlaDays = Math.max(0, Math.min(60, Math.round(patch.deliverySlaDays)));
+  }
+  if (patch.linkedContractId !== undefined) {
+    updatedFields.linkedContractId = patch.linkedContractId ? clampStr(patch.linkedContractId, 128) : null;
+  }
+  if (typeof patch.crawlEnabled === 'boolean') updatedFields.crawlEnabled = patch.crawlEnabled;
+  if (patch.maxPagesPerCrawl !== undefined) {
+    updatedFields.maxPagesPerCrawl = Math.max(1, Math.min(50000, Math.round(patch.maxPagesPerCrawl)));
+  }
+  if (patch.directFeedEndpoint !== undefined) {
+    updatedFields.directFeedEndpoint = patch.directFeedEndpoint
+      ? clampStr(patch.directFeedEndpoint, 400)
+      : null;
+  }
+  if (patch.notes !== undefined) updatedFields.notes = patch.notes ? clampStr(patch.notes, 1000) : null;
+  if (patch.lastSyncedAt !== undefined) {
+    updatedFields.lastSyncedAt = patch.lastSyncedAt ? clampStr(patch.lastSyncedAt, 40) : null;
   }
 
-  saveDb(db);
-  return updated;
+  await commitWrites(idToken, [
+    {
+      update: {
+        name: `${DB_ROOT}/vendorStores/${prev.id}`,
+        fields: toFirestoreFields(updatedFields),
+      },
+      updateMask: { fieldPaths: Object.keys(updatedFields) },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+  ]);
+
+  return {
+    ...prev,
+    ...(updatedFields as Partial<VendorStore>),
+    updatedAt: new Date().toISOString(),
+  };
 }
 
-export function deleteVendorStore(id: string): boolean {
-  const db = loadDb();
-  const nextStores = db.vendorStores.filter((s) => s.id !== id);
-  if (nextStores.length === db.vendorStores.length) return false;
-  db.vendorStores = nextStores;
-  db.items = db.items.filter((i) => i.vendorStoreId !== id);
-  saveDb(db);
+export async function touchVendorStoreSynced(idToken: string, id: string): Promise<void> {
+  const now = new Date().toISOString();
+  await commitWrites(idToken, [
+    {
+      update: {
+        name: `${DB_ROOT}/vendorStores/${sanitizeDocId(id, 'store')}`,
+        fields: toFirestoreFields({ lastSyncedAt: now }),
+      },
+      updateMask: { fieldPaths: ['lastSyncedAt'] },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+  ]);
+}
+
+export async function deleteVendorStore(idToken: string, id: string): Promise<boolean> {
+  const existing = await getVendorStoreById(idToken, id);
+  if (!existing) return false;
+
+  await bulkDeleteCatalogItems(idToken, { vendorStoreId: existing.id, onlyScraped: false });
+  await commitWrites(idToken, [
+    {
+      delete: `${DB_ROOT}/vendorStores/${existing.id}`,
+    },
+  ]);
   return true;
 }
 
-export function touchVendorStoreSynced(id: string): void {
-  const db = loadDb();
-  const idx = db.vendorStores.findIndex((s) => s.id === id);
-  if (idx < 0) return;
-  const now = new Date().toISOString();
-  db.vendorStores[idx] = { ...db.vendorStores[idx], lastSyncedAt: now, updatedAt: now };
-  saveDb(db);
-}
-
-export function queryCatalogItems(params?: {
-  search?: string;
-  availability?: CatalogAvailabilityStatus | 'all';
-  category?: string;
-  vendorStoreId?: string;
-  dataOrigin?: VendorDataSourceType | 'all';
-  page?: number;
-  pageSize?: number;
-}): {
-  items: ScrapedPlantCatalogItem[];
-  total: number;
-  page: number;
-  pageSize: number;
-  totalPages: number;
-} {
-  const all = listCatalogItems(params);
-  const pageSize = Math.max(1, Math.min(200, Math.round(params?.pageSize ?? 50)));
-  const total = all.length;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const page = Math.max(1, Math.min(totalPages, Math.round(params?.page ?? 1)));
-  const start = (page - 1) * pageSize;
-  return {
-    items: all.slice(start, start + pageSize),
-    total,
-    page,
-    pageSize,
-    totalPages,
-  };
-}
-
+// ---------------------------------------------------------------------------
+// Catalog Item Filtering, Pagination & Streaming Export
+// ---------------------------------------------------------------------------
 export interface CatalogFilterParams {
   search?: string;
   availability?: CatalogAvailabilityStatus | 'all';
@@ -631,321 +1084,357 @@ function matchesCatalogFilter(item: ScrapedPlantCatalogItem, params?: CatalogFil
   );
 }
 
-export function listCatalogItems(params?: CatalogFilterParams): ScrapedPlantCatalogItem[] {
-  const db = loadDb();
-  return db.items
-    .filter((item) => matchesCatalogFilter(item, params))
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-}
-
 /**
- * Streams matching catalog items directly from `data/nursery_catalog.json` using a
- * bounded 64 KB read buffer and chunked string parsing so exports of 50,000+ items
- * never load the full catalog file into Node.js memory.
+ * Streams matching catalog items directly from Firestore in bounded 200-doc cursor pages
+ * (zero local disk reads and zero full-catalog buffering in Node.js memory).
  */
 export async function* streamCatalogItems(
+  idToken: string,
   params?: CatalogFilterParams,
   signal?: AbortSignal
 ): AsyncGenerator<ScrapedPlantCatalogItem, void, void> {
-  if (!fs.existsSync(DB_FILE_PATH)) {
-    return;
-  }
+  const stores =
+    params?.vendorStoreId && params.vendorStoreId !== 'all'
+      ? [{ id: sanitizeDocId(params.vendorStoreId, 'store') }]
+      : await fetchRawVendorStores(idToken);
 
-  const stream = fs.createReadStream(DB_FILE_PATH, {
-    encoding: 'utf8',
-    highWaterMark: 64 * 1024,
-  });
+  const PAGE_SIZE = 200;
 
-  const onAbort = () => {
-    stream.destroy();
-  };
-  if (signal) {
-    if (signal.aborted) {
-      stream.destroy();
-      return;
-    }
-    signal.addEventListener('abort', onAbort, { once: true });
-  }
+  for (const store of stores) {
+    if (signal?.aborted) return;
+    let lastDocName: string | null = null;
 
-  // Parser state across 64 KB chunks
-  let mode: 'seek_key' | 'seek_colon' | 'seek_array' | 'in_array' | 'done' = 'seek_key';
-  let depth = 0; // JSON nesting depth before entering items[]
-  let arrayDepth = 0; // Nesting depth inside a single item object in items[]
-  let inString = false;
-  let escaped = false;
-  let capturingKey = false;
-  let keyParts: string[] = [];
-  let itemParts: string[] = [];
+    while (!signal?.aborted) {
+      const filters: Array<Record<string, unknown>> = [
+        {
+          fieldFilter: {
+            field: { fieldPath: 'vendorStoreId' },
+            op: 'EQUAL',
+            value: { stringValue: store.id },
+          },
+        },
+      ];
+      if (params?.availability && params.availability !== 'all') {
+        filters.push({
+          fieldFilter: {
+            field: { fieldPath: 'availability' },
+            op: 'EQUAL',
+            value: { stringValue: params.availability },
+          },
+        });
+      }
+      if (params?.category && params.category !== 'all') {
+        filters.push({
+          fieldFilter: {
+            field: { fieldPath: 'category' },
+            op: 'EQUAL',
+            value: { stringValue: params.category.toLowerCase() },
+          },
+        });
+      }
+      if (params?.dataOrigin && params.dataOrigin !== 'all') {
+        filters.push({
+          fieldFilter: {
+            field: { fieldPath: 'dataOrigin' },
+            op: 'EQUAL',
+            value: { stringValue: params.dataOrigin },
+          },
+        });
+      }
 
-  try {
-    for await (const rawChunk of stream) {
-      if (signal?.aborted) break;
-      const chunk = typeof rawChunk === 'string' ? rawChunk : String(rawChunk);
-      const len = chunk.length;
-      let itemSliceStart = arrayDepth > 0 ? 0 : -1;
-      let keySliceStart = capturingKey ? 0 : -1;
+      const where =
+        filters.length === 1
+          ? filters[0]
+          : { compositeFilter: { op: 'AND', filters } };
 
-      for (let i = 0; i < len; i++) {
-        const ch = chunk.charCodeAt(i);
+      const structuredQuery: Record<string, unknown> = {
+        from: [{ collectionId: 'items' }],
+        where,
+        orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+        limit: PAGE_SIZE,
+      };
+      if (lastDocName) {
+        structuredQuery.startAt = {
+          values: [{ referenceValue: lastDocName }],
+          before: false,
+        };
+      }
 
-        if (inString) {
-          if (escaped) {
-            escaped = false;
-            continue;
-          }
-          if (ch === 92 /* \ */) {
-            escaped = true;
-            continue;
-          }
-          if (ch === 34 /* " */) {
-            inString = false;
-            if (capturingKey) {
-              if (keySliceStart >= 0 && i > keySliceStart) {
-                keyParts.push(chunk.slice(keySliceStart, i));
-              }
-              const keyName = keyParts.join('');
-              keyParts = [];
-              capturingKey = false;
-              keySliceStart = -1;
-              if (keyName === 'items') {
-                mode = 'seek_colon';
-              }
-            }
-          }
-          continue;
-        }
+      const docs = await runStructuredQuery(idToken, `vendorStores/${store.id}`, structuredQuery);
+      if (docs.length === 0) break;
 
-        // Not inside a string literal
-        if (ch === 34 /* " */) {
-          inString = true;
-          if (mode === 'seek_key' && depth === 1) {
-            capturingKey = true;
-            keyParts = [];
-            keySliceStart = i + 1;
-          }
-          continue;
-        }
-
-        if (mode === 'in_array') {
-          if (arrayDepth === 0) {
-            if (ch === 123 /* { */) {
-              arrayDepth = 1;
-              itemParts = [];
-              itemSliceStart = i;
-            } else if (ch === 93 /* ] */) {
-              mode = 'done';
-              break;
-            }
-          } else {
-            if (ch === 123 /* { */ || ch === 91 /* [ */) {
-              arrayDepth++;
-            } else if (ch === 125 /* } */ || ch === 93 /* ] */) {
-              arrayDepth--;
-              if (arrayDepth === 0) {
-                if (itemSliceStart >= 0) {
-                  itemParts.push(chunk.slice(itemSliceStart, i + 1));
-                }
-                const rawItem = itemParts.join('');
-                itemParts = [];
-                itemSliceStart = -1;
-                try {
-                  if (signal?.aborted) break;
-                  const parsed = JSON.parse(rawItem) as ScrapedPlantCatalogItem;
-                  if (parsed && typeof parsed === 'object' && matchesCatalogFilter(parsed, params)) {
-                    yield parsed;
-                  }
-                } catch {
-                  // Skip malformed entry instead of aborting full export
-                }
-              }
-            }
-          }
-          continue;
-        }
-
-        if (mode === 'seek_colon') {
-          if (ch === 58 /* : */) {
-            mode = 'seek_array';
-          } else if (ch !== 32 && ch !== 9 && ch !== 10 && ch !== 13) {
-            mode = 'seek_key';
-          }
-          continue;
-        }
-
-        if (mode === 'seek_array') {
-          if (ch === 91 /* [ */) {
-            mode = 'in_array';
-            arrayDepth = 0;
-          } else if (ch !== 32 && ch !== 9 && ch !== 10 && ch !== 13) {
-            mode = 'seek_key';
-          }
-          continue;
-        }
-
-        // seek_key mode: track nesting depth so we only match top-level "items"
-        if (ch === 123 /* { */ || ch === 91 /* [ */) {
-          depth++;
-        } else if (ch === 125 /* } */ || ch === 93 /* ] */) {
-          depth = Math.max(0, depth - 1);
+      for (const d of docs) {
+        if (signal?.aborted) return;
+        const item = docToObject<ScrapedPlantCatalogItem>(d);
+        if (matchesCatalogFilter(item, params)) {
+          yield item;
         }
       }
 
-      if (capturingKey && keySliceStart >= 0 && keySliceStart < len) {
-        keyParts.push(chunk.slice(keySliceStart));
-      }
-      if (mode === 'in_array' && arrayDepth > 0 && itemSliceStart >= 0 && itemSliceStart < len) {
-        itemParts.push(chunk.slice(itemSliceStart));
-      }
-      if (mode === 'done') break;
-    }
-  } catch (err) {
-    const code = (err as { code?: string } | null)?.code;
-    if (!(signal?.aborted && (code === 'ERR_STREAM_PREMATURE_CLOSE' || code === 'ABORT_ERR'))) {
-      throw err;
-    }
-  } finally {
-    if (signal) {
-      signal.removeEventListener('abort', onAbort);
-    }
-    if (!stream.destroyed) {
-      stream.destroy();
+      if (docs.length < PAGE_SIZE) break;
+      lastDocName = docs[docs.length - 1].name;
     }
   }
 }
 
-export function bulkUpsertCatalogItems(
+export async function queryCatalogItems(
+  idToken: string,
+  params?: CatalogFilterParams & { page?: number; pageSize?: number }
+): Promise<{
+  items: ScrapedPlantCatalogItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}> {
+  const pageSize = Math.max(1, Math.min(200, Math.round(params?.pageSize ?? 50)));
+  const page = Math.max(1, Math.round(params?.page ?? 1));
+  const search = (params?.search || '').trim();
+
+  // Fast indexed count + bounded scan when no free-text search is active
+  if (!search) {
+    const stores =
+      params?.vendorStoreId && params.vendorStoreId !== 'all'
+        ? [{ id: sanitizeDocId(params.vendorStoreId, 'store') }]
+        : await fetchRawVendorStores(idToken);
+
+    let total = 0;
+    for (const store of stores) {
+      const filters: Array<Record<string, unknown>> = [
+        {
+          fieldFilter: {
+            field: { fieldPath: 'vendorStoreId' },
+            op: 'EQUAL',
+            value: { stringValue: store.id },
+          },
+        },
+      ];
+      if (params?.availability && params.availability !== 'all') {
+        filters.push({
+          fieldFilter: {
+            field: { fieldPath: 'availability' },
+            op: 'EQUAL',
+            value: { stringValue: params.availability },
+          },
+        });
+      }
+      if (params?.category && params.category !== 'all') {
+        filters.push({
+          fieldFilter: {
+            field: { fieldPath: 'category' },
+            op: 'EQUAL',
+            value: { stringValue: params.category.toLowerCase() },
+          },
+        });
+      }
+      if (params?.dataOrigin && params.dataOrigin !== 'all') {
+        filters.push({
+          fieldFilter: {
+            field: { fieldPath: 'dataOrigin' },
+            op: 'EQUAL',
+            value: { stringValue: params.dataOrigin },
+          },
+        });
+      }
+      total += await countSubcollectionDocs(idToken, `vendorStores/${store.id}`, 'items', filters);
+    }
+
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const skip = (safePage - 1) * pageSize;
+
+    const collected: ScrapedPlantCatalogItem[] = [];
+    let seen = 0;
+    for await (const item of streamCatalogItems(idToken, params)) {
+      if (seen >= skip && collected.length < pageSize) {
+        collected.push(item);
+        if (collected.length >= pageSize) break;
+      }
+      seen++;
+    }
+
+    return {
+      items: collected,
+      total,
+      page: safePage,
+      pageSize,
+      totalPages,
+    };
+  }
+
+  // With free-text search: bounded streaming scan up to 5,000 docs to protect quota
+  const matches: ScrapedPlantCatalogItem[] = [];
+  let scanned = 0;
+  for await (const item of streamCatalogItems(idToken, params)) {
+    matches.push(item);
+    scanned++;
+    if (scanned >= 5000) break;
+  }
+  matches.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+  const total = matches.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const start = (safePage - 1) * pageSize;
+  return {
+    items: matches.slice(start, start + pageSize),
+    total,
+    page: safePage,
+    pageSize,
+    totalPages,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Upsert / Bulk Upsert / Update / Delete
+// ---------------------------------------------------------------------------
+export async function bulkUpsertCatalogItems(
+  idToken: string,
   vendorStoreId: string,
   entries: Array<
     Omit<
       ScrapedPlantCatalogItem,
       'id' | 'updatedAt' | 'vendorStoreId' | 'vendorStoreName' | 'dataOrigin'
     > & {
+      id?: string;
       dataOrigin?: VendorDataSourceType;
     }
   >
-): { savedCount: number; sampleItems: ScrapedPlantCatalogItem[] } {
+): Promise<{ savedCount: number; sampleItems: ScrapedPlantCatalogItem[] }> {
   if (entries.length === 0) return { savedCount: 0, sampleItems: [] };
-  const db = loadDb();
-  const storeIdx = db.vendorStores.findIndex((s) => s.id === vendorStoreId);
-  if (storeIdx < 0) return { savedCount: 0, sampleItems: [] };
-  const store = db.vendorStores[storeIdx];
+  const store = await getVendorStoreById(idToken, vendorStoreId);
+  if (!store) return { savedCount: 0, sampleItems: [] };
+
   const now = new Date().toISOString();
+  const prepared: Array<{ docName: string; sanitized: Record<string, unknown>; item: ScrapedPlantCatalogItem }> = [];
 
-  // Index existing items for this store by lowercase sourceUrl for O(1) upsert
-  const indexByUrl = new Map<string, number>();
-  for (let i = 0; i < db.items.length; i++) {
-    const it = db.items[i];
-    if (it.vendorStoreId === store.id) {
-      indexByUrl.set(it.sourceUrl.toLowerCase(), i);
-    }
-  }
-
-  const sampleItems: ScrapedPlantCatalogItem[] = [];
-  for (const item of entries) {
-    const normalizedUrl = item.sourceUrl.trim();
-    const urlKey = normalizedUrl.toLowerCase();
-    const existingIdx = indexByUrl.get(urlKey);
-    const deterministicId =
-      existingIdx !== undefined
-        ? db.items[existingIdx].id
-        : `cat_${crypto
-            .createHash('sha256')
-            .update(`${store.id}:${normalizedUrl}`)
-            .digest('hex')
-            .slice(0, 12)}`;
-
-    const saved: ScrapedPlantCatalogItem = {
-      ...item,
-      id: deterministicId,
-      vendorStoreId: store.id,
-      vendorStoreName: store.name,
-      dataOrigin: item.dataOrigin || 'scraped',
-      sourceUrl: normalizedUrl,
-      updatedAt: now,
-    };
-
-    if (existingIdx !== undefined) {
-      db.items[existingIdx] = saved;
-    } else {
-      indexByUrl.set(urlKey, db.items.length);
-      db.items.push(saved);
-    }
-    if (sampleItems.length < 25) sampleItems.push(saved);
-  }
-
-  db.vendorStores[storeIdx] = {
-    ...store,
-    lastSyncedAt: now,
-    updatedAt: now,
-  };
-
-  saveDb(db);
-  return { savedCount: entries.length, sampleItems };
-}
-
-export function upsertCatalogItem(
-  item: Omit<ScrapedPlantCatalogItem, 'id' | 'updatedAt' | 'vendorStoreId' | 'vendorStoreName' | 'dataOrigin'> & {
-    id?: string;
-    vendorStoreId?: string;
-    vendorStoreName?: string;
-    dataOrigin?: VendorDataSourceType;
-  }
-): ScrapedPlantCatalogItem {
-  const store = ensureVendorStoreForUrl(item.sourceUrl, item.vendorStoreId);
-  const db = loadDb();
-  const now = new Date().toISOString();
-  const normalizedUrl = item.sourceUrl.trim();
-  const existingIdx = db.items.findIndex(
-    (entry) =>
-      (item.id && entry.id === item.id) ||
-      (entry.vendorStoreId === store.id &&
-        entry.sourceUrl.toLowerCase() === normalizedUrl.toLowerCase()) ||
-      (entry.vendorStoreId === store.id &&
-        entry.productName.toLowerCase() === item.productName.trim().toLowerCase() &&
-        item.dataOrigin === 'vendor_direct')
-  );
-
-  const deterministicId =
-    existingIdx >= 0
-      ? db.items[existingIdx].id
-      : item.id ||
-        `cat_${crypto
+  for (const entry of entries) {
+    const normalizedUrl = entry.sourceUrl.trim();
+    const deterministicId = entry.id
+      ? sanitizeDocId(entry.id, 'cat')
+      : `cat_${crypto
           .createHash('sha256')
           .update(`${store.id}:${normalizedUrl}`)
           .digest('hex')
           .slice(0, 12)}`;
 
-  const saved: ScrapedPlantCatalogItem = {
-    ...item,
-    id: deterministicId,
-    vendorStoreId: store.id,
-    vendorStoreName: item.vendorStoreName || store.name,
-    dataOrigin: item.dataOrigin || store.dataSourceType || 'scraped',
-    sourceUrl: normalizedUrl,
-    updatedAt: now,
-  };
-
-  if (existingIdx >= 0) {
-    db.items[existingIdx] = saved;
-  } else {
-    db.items.unshift(saved);
-  }
-
-  // Update vendor store lastSyncedAt timestamp
-  const storeIdx = db.vendorStores.findIndex((s) => s.id === store.id);
-  if (storeIdx >= 0) {
-    db.vendorStores[storeIdx] = {
-      ...db.vendorStores[storeIdx],
-      lastSyncedAt: now,
+    const fullItem: ScrapedPlantCatalogItem = {
+      ...entry,
+      id: deterministicId,
+      vendorStoreId: store.id,
+      vendorStoreName: store.name,
+      dataOrigin: entry.dataOrigin || 'scraped',
+      sourceUrl: normalizedUrl,
       updatedAt: now,
     };
+
+    prepared.push({
+      docName: `${DB_ROOT}/vendorStores/${store.id}/items/${deterministicId}`,
+      sanitized: sanitizeCatalogItemPayload(fullItem),
+      item: fullItem,
+    });
   }
 
-  saveDb(db);
-  return saved;
+  const existingSet = await batchGetExistingDocNames(
+    idToken,
+    prepared.map((p) => p.docName)
+  );
+
+  const writes: Array<Record<string, unknown>> = [];
+  for (const p of prepared) {
+    const exists = existingSet.has(p.docName);
+    if (exists) {
+      const updateFields = { ...p.sanitized };
+      delete updateFields.id;
+      delete updateFields.vendorStoreId;
+      writes.push({
+        update: {
+          name: p.docName,
+          fields: toFirestoreFields(updateFields),
+        },
+        updateMask: { fieldPaths: Object.keys(updateFields) },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      });
+    } else {
+      writes.push({
+        update: {
+          name: p.docName,
+          fields: toFirestoreFields(p.sanitized),
+        },
+        updateTransforms: [
+          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+        ],
+      });
+    }
+  }
+
+  // Update parent store sync timestamp in the same batch commit
+  writes.push({
+    update: {
+      name: `${DB_ROOT}/vendorStores/${store.id}`,
+      fields: toFirestoreFields({ lastSyncedAt: now }),
+    },
+    updateMask: { fieldPaths: ['lastSyncedAt'] },
+    updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+  });
+
+  await commitWrites(idToken, writes);
+
+  return {
+    savedCount: entries.length,
+    sampleItems: prepared.slice(0, 25).map((p) => p.item),
+  };
 }
 
-export function updateCatalogItemFields(
+export async function upsertCatalogItem(
+  idToken: string,
+  item: Omit<
+    ScrapedPlantCatalogItem,
+    'id' | 'updatedAt' | 'vendorStoreId' | 'vendorStoreName' | 'dataOrigin'
+  > & {
+    id?: string;
+    vendorStoreId?: string;
+    vendorStoreName?: string;
+    dataOrigin?: VendorDataSourceType;
+  }
+): Promise<ScrapedPlantCatalogItem> {
+  const store = await ensureVendorStoreForUrl(idToken, item.sourceUrl, item.vendorStoreId);
+  const { sampleItems } = await bulkUpsertCatalogItems(idToken, store.id, [
+    {
+      ...item,
+      dataOrigin: item.dataOrigin || store.dataSourceType || 'scraped',
+    },
+  ]);
+  return sampleItems[0];
+}
+
+async function locateCatalogItemDoc(
+  idToken: string,
+  id: string,
+  vendorStoreId?: string
+): Promise<{ docName: string; storeId: string; item: ScrapedPlantCatalogItem } | null> {
+  const safeId = sanitizeDocId(id, 'cat');
+  const stores = vendorStoreId
+    ? [{ id: sanitizeDocId(vendorStoreId, 'store') }]
+    : await fetchRawVendorStores(idToken);
+
+  for (const st of stores) {
+    const docName = `${DB_ROOT}/vendorStores/${st.id}/items/${safeId}`;
+    const doc = await firestoreFetch<FirestoreDocument>(
+      idToken,
+      `https://firestore.googleapis.com/v1/${docName}`,
+      { allowNotFound: true }
+    );
+    if (doc) {
+      return { docName, storeId: st.id, item: docToObject<ScrapedPlantCatalogItem>(doc) };
+    }
+  }
+  return null;
+}
+
+export async function updateCatalogItemFields(
+  idToken: string,
   id: string,
   patch: Partial<
     Pick<
@@ -958,168 +1447,352 @@ export function updateCatalogItemFields(
       | 'potOrBagSize'
       | 'idealSoilMix'
     >
-  >
-): ScrapedPlantCatalogItem | null {
-  const db = loadDb();
-  const idx = db.items.findIndex((i) => i.id === id);
-  if (idx < 0) return null;
+  >,
+  vendorStoreId?: string
+): Promise<ScrapedPlantCatalogItem | null> {
+  const located = await locateCatalogItemDoc(idToken, id, vendorStoreId);
+  if (!located) return null;
 
-  const updated: ScrapedPlantCatalogItem = {
-    ...db.items[idx],
-    ...(typeof patch.productName === 'string' && patch.productName.trim()
-      ? { productName: patch.productName.trim().slice(0, 200) }
-      : {}),
-    ...(patch.price !== undefined
-      ? { price: patch.price === null ? null : Math.max(0, Number(patch.price) || 0) }
-      : {}),
-    ...(patch.mrp !== undefined
-      ? { mrp: patch.mrp === null ? null : Math.max(0, Number(patch.mrp) || 0) }
-      : {}),
-    ...(patch.availability ? { availability: patch.availability } : {}),
-    ...(patch.category ? { category: patch.category } : {}),
-    ...(patch.potOrBagSize !== undefined
-      ? { potOrBagSize: patch.potOrBagSize?.trim().slice(0, 80) || undefined }
-      : {}),
-    ...(patch.idealSoilMix !== undefined
-      ? { idealSoilMix: patch.idealSoilMix?.trim().slice(0, 400) || undefined }
-      : {}),
+  const updateFields: Record<string, unknown> = {};
+  if (typeof patch.productName === 'string' && patch.productName.trim()) {
+    updateFields.productName = patch.productName.trim().slice(0, 300);
+  }
+  if (patch.price !== undefined) {
+    updateFields.price = patch.price === null ? null : Math.max(0, Math.min(10000000, Number(patch.price) || 0));
+  }
+  if (patch.mrp !== undefined) {
+    updateFields.mrp = patch.mrp === null ? null : Math.max(0, Math.min(10000000, Number(patch.mrp) || 0));
+  }
+  if (patch.availability && VALID_AVAILABILITIES.includes(patch.availability)) {
+    updateFields.availability = patch.availability;
+  }
+  if (patch.category && VALID_ITEM_CATEGORIES.includes(patch.category)) {
+    updateFields.category = patch.category;
+  }
+  if (patch.potOrBagSize !== undefined) {
+    updateFields.potOrBagSize = patch.potOrBagSize ? patch.potOrBagSize.trim().slice(0, 120) : null;
+  }
+  if (patch.idealSoilMix !== undefined) {
+    updateFields.idealSoilMix = patch.idealSoilMix ? patch.idealSoilMix.trim().slice(0, 1000) : null;
+  }
+
+  if (Object.keys(updateFields).length > 0) {
+    await commitWrites(idToken, [
+      {
+        update: {
+          name: located.docName,
+          fields: toFirestoreFields(updateFields),
+        },
+        updateMask: { fieldPaths: Object.keys(updateFields) },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+    ]);
+  }
+
+  return {
+    ...located.item,
+    ...(updateFields as Partial<ScrapedPlantCatalogItem>),
     updatedAt: new Date().toISOString(),
   };
-
-  db.items[idx] = updated;
-  saveDb(db);
-  return updated;
 }
 
-export function deleteCatalogItem(id: string): boolean {
-  const db = loadDb();
-  const next = db.items.filter((i) => i.id !== id);
-  if (next.length === db.items.length) return false;
-  db.items = next;
-  saveDb(db);
+export async function deleteCatalogItem(
+  idToken: string,
+  id: string,
+  vendorStoreId?: string
+): Promise<boolean> {
+  const located = await locateCatalogItemDoc(idToken, id, vendorStoreId);
+  if (!located) return false;
+  await commitWrites(idToken, [{ delete: located.docName }]);
   return true;
 }
 
-export function bulkDeleteCatalogItems(options: {
-  ids?: string[];
-  vendorStoreId?: string;
-  onlyScraped?: boolean;
-  deleteAll?: boolean;
-}): { deletedCount: number; remainingCount: number } {
-  const db = loadDb();
-  const before = db.items.length;
+export async function bulkDeleteCatalogItems(
+  idToken: string,
+  options: {
+    ids?: string[];
+    vendorStoreId?: string;
+    onlyScraped?: boolean;
+    deleteAll?: boolean;
+  }
+): Promise<{ deletedCount: number; remainingCount: number }> {
+  const stores =
+    options.vendorStoreId && options.vendorStoreId !== 'all'
+      ? [{ id: sanitizeDocId(options.vendorStoreId, 'store') }]
+      : await fetchRawVendorStores(idToken);
+
+  const docsToDelete: string[] = [];
 
   if (Array.isArray(options.ids) && options.ids.length > 0) {
-    const idSet = new Set(options.ids);
-    db.items = db.items.filter((i) => !idSet.has(i.id));
-  } else if (options.vendorStoreId && options.vendorStoreId !== 'all') {
-    db.items = db.items.filter((i) => {
-      if (i.vendorStoreId !== options.vendorStoreId) return true;
-      if (options.onlyScraped) return i.dataOrigin !== 'scraped';
-      return false;
-    });
-  } else if (options.deleteAll) {
-    db.items = options.onlyScraped ? db.items.filter((i) => i.dataOrigin !== 'scraped') : [];
+    const candidateNames: string[] = [];
+    for (const st of stores) {
+      for (const rawId of options.ids.slice(0, 5000)) {
+        candidateNames.push(`${DB_ROOT}/vendorStores/${st.id}/items/${sanitizeDocId(rawId, 'cat')}`);
+      }
+    }
+    const existing = await batchGetExistingDocNames(idToken, candidateNames);
+    for (const docName of existing) docsToDelete.push(docName);
+  } else if ((options.vendorStoreId && options.vendorStoreId !== 'all') || options.deleteAll) {
+    for (const st of stores) {
+      let lastDocName: string | null = null;
+      while (true) {
+        const filters: Array<Record<string, unknown>> = [
+          {
+            fieldFilter: {
+              field: { fieldPath: 'vendorStoreId' },
+              op: 'EQUAL',
+              value: { stringValue: st.id },
+            },
+          },
+        ];
+        if (options.onlyScraped) {
+          filters.push({
+            fieldFilter: {
+              field: { fieldPath: 'dataOrigin' },
+              op: 'EQUAL',
+              value: { stringValue: 'scraped' },
+            },
+          });
+        }
+        const structuredQuery: Record<string, unknown> = {
+          from: [{ collectionId: 'items' }],
+          where: filters.length === 1 ? filters[0] : { compositeFilter: { op: 'AND', filters } },
+          select: { fields: [{ fieldPath: 'vendorStoreId' }] },
+          orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+          limit: 200,
+        };
+        if (lastDocName) {
+          structuredQuery.startAt = {
+            values: [{ referenceValue: lastDocName }],
+            before: false,
+          };
+        }
+        const docs = await runStructuredQuery(idToken, `vendorStores/${st.id}`, structuredQuery);
+        if (docs.length === 0) break;
+        for (const d of docs) docsToDelete.push(d.name);
+        if (docs.length < 200) break;
+        lastDocName = docs[docs.length - 1].name;
+      }
+    }
   }
 
-  const deletedCount = before - db.items.length;
-  if (deletedCount > 0) saveDb(db);
-  return { deletedCount, remainingCount: db.items.length };
+  if (docsToDelete.length > 0) {
+    await commitWrites(
+      idToken,
+      docsToDelete.map((name) => ({ delete: name }))
+    );
+  }
+
+  // Recompute remaining total via cheap aggregation count
+  const allStores = await fetchRawVendorStores(idToken);
+  let remainingCount = 0;
+  for (const st of allStores) {
+    remainingCount += await countSubcollectionDocs(idToken, `vendorStores/${st.id}`, 'items', [
+      {
+        fieldFilter: {
+          field: { fieldPath: 'vendorStoreId' },
+          op: 'EQUAL',
+          value: { stringValue: st.id },
+        },
+      },
+    ]);
+  }
+
+  return { deletedCount: docsToDelete.length, remainingCount };
 }
 
-export function appendScraperLog(log: ScraperRunLog): void {
-  const db = loadDb();
-  db.logs.unshift(log);
-  db.logs = db.logs.slice(0, 150);
-  saveDb(db);
+// ---------------------------------------------------------------------------
+// Scraper Logs & Politeness Settings
+// ---------------------------------------------------------------------------
+export async function appendScraperLog(idToken: string, log: ScraperRunLog): Promise<void> {
+  const sanitized = sanitizeLogPayload(log);
+  const id = String(sanitized.id);
+  await commitWrites(idToken, [
+    {
+      update: {
+        name: `${DB_ROOT}/scraperLogs/${id}`,
+        fields: toFirestoreFields(sanitized),
+      },
+      updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+  ]);
 }
 
-export function getScraperSettings(): ScraperSettings {
-  return loadDb().settings;
+export async function listScraperLogs(idToken: string, maxRows = 60): Promise<ScraperRunLog[]> {
+  const docs = await runStructuredQuery(idToken, '', {
+    from: [{ collectionId: 'scraperLogs' }],
+    where: {
+      fieldFilter: {
+        field: { fieldPath: 'status' },
+        op: 'IN',
+        value: {
+          arrayValue: {
+            values: VALID_LOG_STATUSES.map((s) => ({ stringValue: s })),
+          },
+        },
+      },
+    },
+    limit: Math.max(1, Math.min(150, maxRows)),
+  });
+  return docs
+    .map((d) => docToObject<ScraperRunLog>(d))
+    .sort((a, b) => (b.finishedAt || '').localeCompare(a.finishedAt || ''));
 }
 
-export function updateScraperSettings(patch: Partial<ScraperSettings>): ScraperSettings {
-  const db = loadDb();
-  const minDelay = Math.min(
-    30000,
-    Math.max(1000, Math.round(patch.minDelayMs ?? db.settings.minDelayMs))
+async function getRawSettingsDoc(idToken: string): Promise<ScraperSettings & { proxyCursor: number }> {
+  const doc = await firestoreFetch<FirestoreDocument>(
+    idToken,
+    `${FIRESTORE_BASE}/scraperSettings/default`,
+    { allowNotFound: true }
   );
-  const maxDelay = Math.min(
-    45000,
-    Math.max(minDelay, Math.round(patch.maxDelayMs ?? db.settings.maxDelayMs))
-  );
+  if (!doc) {
+    return { ...DEFAULT_SETTINGS, proxyCursor: 0 };
+  }
+  const obj = docToObject<Partial<ScraperSettings> & { proxyCursor?: number }>(doc);
+  return {
+    minDelayMs: typeof obj.minDelayMs === 'number' ? obj.minDelayMs : DEFAULT_SETTINGS.minDelayMs,
+    maxDelayMs: typeof obj.maxDelayMs === 'number' ? obj.maxDelayMs : DEFAULT_SETTINGS.maxDelayMs,
+    respectRobotsTxt:
+      typeof obj.respectRobotsTxt === 'boolean'
+        ? obj.respectRobotsTxt
+        : DEFAULT_SETTINGS.respectRobotsTxt,
+    useAiParser:
+      typeof obj.useAiParser === 'boolean' ? obj.useAiParser : DEFAULT_SETTINGS.useAiParser,
+    proxyRotationMode:
+      obj.proxyRotationMode === 'random' || obj.proxyRotationMode === 'round_robin'
+        ? obj.proxyRotationMode
+        : DEFAULT_SETTINGS.proxyRotationMode,
+    proxyUrls: Array.isArray(obj.proxyUrls) ? obj.proxyUrls : [],
+    proxyCursor: typeof obj.proxyCursor === 'number' ? obj.proxyCursor : 0,
+  };
+}
 
-  db.settings = {
-    minDelayMs: minDelay,
-    maxDelayMs: maxDelay,
+export async function getScraperSettings(idToken: string): Promise<ScraperSettings> {
+  const raw = await getRawSettingsDoc(idToken);
+  return {
+    minDelayMs: raw.minDelayMs,
+    maxDelayMs: raw.maxDelayMs,
+    respectRobotsTxt: raw.respectRobotsTxt,
+    useAiParser: raw.useAiParser,
+    proxyRotationMode: raw.proxyRotationMode,
+    proxyUrls: raw.proxyUrls,
+  };
+}
+
+export async function updateScraperSettings(
+  idToken: string,
+  patch: Partial<ScraperSettings> & { proxyCursor?: number }
+): Promise<ScraperSettings> {
+  const current = await getRawSettingsDoc(idToken);
+  const minDelayMs = Math.min(30000, Math.max(1000, Math.round(patch.minDelayMs ?? current.minDelayMs)));
+  const maxDelayMs = Math.min(45000, Math.max(minDelayMs, Math.round(patch.maxDelayMs ?? current.maxDelayMs)));
+
+  const next = {
+    minDelayMs,
+    maxDelayMs,
     respectRobotsTxt:
       typeof patch.respectRobotsTxt === 'boolean'
         ? patch.respectRobotsTxt
-        : db.settings.respectRobotsTxt,
+        : current.respectRobotsTxt,
     useAiParser:
-      typeof patch.useAiParser === 'boolean' ? patch.useAiParser : db.settings.useAiParser,
+      typeof patch.useAiParser === 'boolean' ? patch.useAiParser : current.useAiParser,
     proxyRotationMode:
       patch.proxyRotationMode === 'random' || patch.proxyRotationMode === 'round_robin'
         ? patch.proxyRotationMode
-        : db.settings.proxyRotationMode,
+        : current.proxyRotationMode,
     proxyUrls: Array.isArray(patch.proxyUrls)
       ? patch.proxyUrls.filter((u) => typeof u === 'string' && u.trim()).slice(0, 50)
-      : db.settings.proxyUrls,
+      : current.proxyUrls,
+    proxyCursor: Math.max(0, Math.min(1000000, Math.round(patch.proxyCursor ?? current.proxyCursor))),
   };
-  saveDb(db);
-  return db.settings;
+
+  await commitWrites(idToken, [
+    {
+      update: {
+        name: `${DB_ROOT}/scraperSettings/default`,
+        fields: toFirestoreFields(next),
+      },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+  ]);
+
+  return {
+    minDelayMs: next.minDelayMs,
+    maxDelayMs: next.maxDelayMs,
+    respectRobotsTxt: next.respectRobotsTxt,
+    useAiParser: next.useAiParser,
+    proxyRotationMode: next.proxyRotationMode,
+    proxyUrls: next.proxyUrls,
+  };
 }
 
-export function pickNextProxy(): { url: string | null; masked: string } {
-  const db = loadDb();
+export async function pickNextProxy(idToken: string): Promise<{ url: string | null; masked: string }> {
+  const raw = await getRawSettingsDoc(idToken);
   const envProxies = getEnvProxyUrls();
-  const pool = [...envProxies, ...db.settings.proxyUrls];
+  const pool = [...envProxies, ...raw.proxyUrls];
   if (pool.length === 0) {
     return { url: null, masked: 'Direct (no proxy configured)' };
   }
 
   let selected: string;
-  if (db.settings.proxyRotationMode === 'random') {
+  if (raw.proxyRotationMode === 'random') {
     selected = pool[crypto.randomInt(0, pool.length)];
   } else {
-    selected = pool[db.proxyCursor % pool.length];
-    db.proxyCursor = (db.proxyCursor + 1) % pool.length;
-    saveDb(db);
+    selected = pool[raw.proxyCursor % pool.length];
+    const nextCursor = (raw.proxyCursor + 1) % pool.length;
+    await updateScraperSettings(idToken, { proxyCursor: nextCursor }).catch(() => {});
   }
   return { url: selected, masked: maskProxyUrl(selected) };
 }
 
-export function getTechWorkspaceSnapshot(): TechWorkspaceResponse {
-  const db = loadDb();
+// ---------------------------------------------------------------------------
+// Workspace Snapshot & Explicit One-Time Starter Seed
+// ---------------------------------------------------------------------------
+export async function getTechWorkspaceSnapshot(idToken: string): Promise<TechWorkspaceResponse> {
+  const [vendorStores, logs, rawSettings] = await Promise.all([
+    listVendorStores(idToken),
+    listScraperLogs(idToken, 60),
+    getRawSettingsDoc(idToken),
+  ]);
+
+  // Load up to 250 recent items across stores for initial overview preview
+  const catalog: ScrapedPlantCatalogItem[] = [];
+  for await (const item of streamCatalogItems(idToken)) {
+    catalog.push(item);
+    if (catalog.length >= 250) break;
+  }
+  catalog.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
   const envProxies = getEnvProxyUrls();
-  const combinedProxies = [...envProxies, ...db.settings.proxyUrls];
-  const uniqueDomains = new Set(db.items.map((i) => i.sourceDomain)).size;
-  const vendorStores = attachStoreStats(db);
+  const combinedProxies = [...envProxies, ...rawSettings.proxyUrls];
+
+  const totalItems = vendorStores.reduce((sum, s) => sum + s.itemCount, 0);
+  const inStockCount = vendorStores.reduce((sum, s) => sum + s.inStockCount, 0);
+  const outOfStockCount = vendorStores.reduce((sum, s) => sum + s.outOfStockCount, 0);
+  const uniqueDomains = new Set(vendorStores.map((s) => normalizeDomain(s.domain))).size;
   const lastScrapedAt =
-    db.logs.find((l) => l.status === 'success')?.finishedAt ||
-    db.items[0]?.scrapedAt ||
+    logs.find((l) => l.status === 'success')?.finishedAt ||
+    vendorStores.find((s) => s.lastSyncedAt)?.lastSyncedAt ||
     null;
 
   return {
     vendorStores,
-    catalog: [...db.items]
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .slice(0, 250),
-    logs: db.logs.slice(0, 60),
+    catalog,
+    logs,
     settings: {
-      minDelayMs: db.settings.minDelayMs,
-      maxDelayMs: db.settings.maxDelayMs,
-      respectRobotsTxt: db.settings.respectRobotsTxt,
-      useAiParser: db.settings.useAiParser,
-      proxyRotationMode: db.settings.proxyRotationMode,
+      minDelayMs: rawSettings.minDelayMs,
+      maxDelayMs: rawSettings.maxDelayMs,
+      respectRobotsTxt: rawSettings.respectRobotsTxt,
+      useAiParser: rawSettings.useAiParser,
+      proxyRotationMode: rawSettings.proxyRotationMode,
       proxyCount: combinedProxies.length,
       maskedProxies: combinedProxies.map(maskProxyUrl),
       envProxyCount: envProxies.length,
     },
     stats: {
-      totalItems: db.items.length,
-      inStockCount: db.items.filter((i) => i.availability === 'In Stock').length,
-      outOfStockCount: db.items.filter((i) => i.availability === 'Out of Stock').length,
+      totalItems,
+      inStockCount,
+      outOfStockCount,
       uniqueDomains,
       activeVendorStores: vendorStores.filter((s) => s.isActive).length,
       lastScrapedAt,
@@ -1127,3 +1800,60 @@ export function getTechWorkspaceSnapshot(): TechWorkspaceResponse {
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
   };
 }
+
+/**
+ * Explicit user-triggered starter seed (creates 1 Urvann store + 1 reference Marigold doc).
+ */
+export async function seedStarterCatalog(idToken: string): Promise<{ seeded: boolean; snapshot: TechWorkspaceResponse }> {
+  const existing = await getVendorStoreById(idToken, 'store_urvann_com');
+  if (!existing) {
+    const storePayload = sanitizeVendorStorePayload(createSeedVendorStore());
+    await commitWrites(idToken, [
+      {
+        update: {
+          name: `${DB_ROOT}/vendorStores/store_urvann_com`,
+          fields: toFirestoreFields(storePayload),
+        },
+        updateTransforms: [
+          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+        ],
+      },
+    ]);
+  }
+  const seedItem = createSeedMarigoldItem();
+  await bulkUpsertCatalogItems(idToken, 'store_urvann_com', [seedItem]);
+  return {
+    seeded: !existing,
+    snapshot: await getTechWorkspaceSnapshot(idToken),
+  };
+}
+
+// Helper for API routes to convert CatalogAuthError / CatalogQuotaError into JSON responses
+export function getCatalogErrorMeta(err: unknown): { status: number; body: Record<string, unknown> } {
+  if (err instanceof CatalogAuthError) {
+    return {
+      status: err.status,
+      body: { error: err.message, code: err.code },
+    };
+  }
+  if (err instanceof CatalogQuotaError) {
+    return {
+      status: err.status,
+      body: { error: err.message, code: err.code, upgradeUrl: err.upgradeUrl },
+    };
+  }
+  return {
+    status: 500,
+    body: { error: err instanceof Error ? err.message : 'Firestore catalog error.' },
+  };
+}
+
+// Export database identifier for diagnostics/UI display
+export const CATALOG_FIRESTORE_INFO = {
+  projectId: PROJECT_ID,
+  databaseId: DATABASE_ID,
+  dbApiUrl: FIRESTORE_DB_API,
+};
+
+export { docIdFromName };

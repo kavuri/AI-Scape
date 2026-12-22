@@ -16,6 +16,8 @@ import type {
 import {
   appendScraperLog,
   bulkUpsertCatalogItems,
+  CatalogAuthError,
+  CatalogQuotaError,
   ensureVendorStoreForUrl,
   getScraperSettings,
   pickNextProxy,
@@ -1361,6 +1363,7 @@ function buildSitemapSummaryLog(params: {
 }
 
 export async function scrapeNurseryUrl(params: {
+  idToken: string;
   url: string;
   vendorStoreId?: string;
   onlyRelevantProducts?: boolean;
@@ -1375,15 +1378,19 @@ export async function scrapeNurseryUrl(params: {
 }> {
   const startedAt = new Date().toISOString();
   const logId = `log_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-  const settings = getScraperSettings();
+  const settings = await getScraperSettings(params.idToken);
   let domain = 'invalid';
 
   try {
     const validatedUrl = await validateSafePublicUrl(params.url);
     domain = validatedUrl.hostname.toLowerCase();
-    const vendorStore = ensureVendorStoreForUrl(validatedUrl.toString(), params.vendorStoreId);
+    const vendorStore = await ensureVendorStoreForUrl(
+      params.idToken,
+      validatedUrl.toString(),
+      params.vendorStoreId
+    );
 
-    const proxy = pickNextProxy();
+    const proxy = await pickNextProxy(params.idToken);
 
     // Respect robots.txt before fetching product page
     let robotsAllowed = true;
@@ -1404,7 +1411,7 @@ export async function scrapeNurseryUrl(params: {
           startedAt,
           finishedAt: new Date().toISOString(),
         };
-        appendScraperLog(log);
+        await appendScraperLog(params.idToken, log);
         return { log };
       }
     }
@@ -1437,7 +1444,7 @@ export async function scrapeNurseryUrl(params: {
         startedAt,
         finishedAt: new Date().toISOString(),
       };
-      appendScraperLog(log);
+      await appendScraperLog(params.idToken, log);
       return { log };
     }
 
@@ -1468,7 +1475,7 @@ export async function scrapeNurseryUrl(params: {
             ? mapStoreHippoProductToItem(rawProd, batchRes.fileBaseUrl, shSession, new Date().toISOString())
             : null;
           if (mapped) {
-            const saved = upsertCatalogItem({
+            const saved = await upsertCatalogItem(params.idToken, {
               ...mapped,
               vendorStoreId: vendorStore.id,
               vendorStoreName: vendorStore.name,
@@ -1492,7 +1499,7 @@ export async function scrapeNurseryUrl(params: {
               startedAt,
               finishedAt: new Date().toISOString(),
             };
-            appendScraperLog(log);
+            await appendScraperLog(params.idToken, log);
             return { item: saved, discoveredLinks, log };
           }
         }
@@ -1516,7 +1523,7 @@ export async function scrapeNurseryUrl(params: {
         startedAt,
         finishedAt: new Date().toISOString(),
       };
-      appendScraperLog(log);
+      await appendScraperLog(params.idToken, log);
       return { discoveredLinks, spaShell: true, log };
     }
 
@@ -1560,7 +1567,7 @@ export async function scrapeNurseryUrl(params: {
           startedAt,
           finishedAt: new Date().toISOString(),
         };
-        appendScraperLog(log);
+        await appendScraperLog(params.idToken, log);
         return { discoveredLinks, log };
       }
     }
@@ -1615,7 +1622,7 @@ export async function scrapeNurseryUrl(params: {
       }
     }
 
-    const saved = upsertCatalogItem({
+    const saved = await upsertCatalogItem(params.idToken, {
       ...merged,
       vendorStoreId: vendorStore.id,
       vendorStoreName: vendorStore.name,
@@ -1639,10 +1646,13 @@ export async function scrapeNurseryUrl(params: {
       startedAt,
       finishedAt: new Date().toISOString(),
     };
-    appendScraperLog(log);
+    await appendScraperLog(params.idToken, log);
 
     return { item: saved, discoveredLinks, log };
   } catch (err) {
+    if (err instanceof CatalogAuthError || err instanceof CatalogQuotaError) {
+      throw err;
+    }
     const message = err instanceof Error ? err.message : 'Unable to scrape URL.';
     const log: ScraperRunLog = {
       id: logId,
@@ -1657,12 +1667,13 @@ export async function scrapeNurseryUrl(params: {
       startedAt,
       finishedAt: new Date().toISOString(),
     };
-    appendScraperLog(log);
+    await appendScraperLog(params.idToken, log).catch(() => {});
     return { log };
   }
 }
 
 export async function crawlVendorWebsite(params: {
+  idToken: string;
   seedUrl: string;
   vendorStoreId?: string;
   maxPages?: number;
@@ -1693,9 +1704,13 @@ export async function crawlVendorWebsite(params: {
   logs: ScraperRunLog[];
 }> {
   const validatedSeed = await validateSafePublicUrl(params.seedUrl);
-  const vendorStore = ensureVendorStoreForUrl(validatedSeed.toString(), params.vendorStoreId);
+  const vendorStore = await ensureVendorStoreForUrl(
+    params.idToken,
+    validatedSeed.toString(),
+    params.vendorStoreId
+  );
   const seedDomain = validatedSeed.hostname.toLowerCase();
-  const settings = getScraperSettings();
+  const settings = await getScraperSettings(params.idToken);
   const maxPages = params.fetchAll
     ? 50000
     : Math.max(
@@ -1713,10 +1728,10 @@ export async function crawlVendorWebsite(params: {
   // ideal soil mix, FAQs, image URL, and product URL cleanly in polite rate-limited batches.
   if (!params.sitemapOnly) {
     const robotsAllowed = settings.respectRobotsTxt
-      ? await checkRobotsTxtAllowed(validatedSeed, pickNextProxy().url)
+      ? await checkRobotsTxtAllowed(validatedSeed, (await pickNextProxy(params.idToken)).url)
       : true;
     if (robotsAllowed) {
-      const initProxy = pickNextProxy();
+      const initProxy = await pickNextProxy(params.idToken);
       let session = await initStoreHippoSession(validatedSeed, initProxy.url);
       if (session) {
         params.onProgress?.({
@@ -1739,7 +1754,7 @@ export async function crawlVendorWebsite(params: {
         while (savedCount < targetCount) {
           const remaining = targetCount - savedCount;
           const reqLimit = Math.min(batchSize, remaining);
-          const proxy = pickNextProxy();
+          const proxy = await pickNextProxy(params.idToken);
 
           // Polite randomized delay before every batch after the first probe
           if (batchIdx > 0) {
@@ -1814,7 +1829,7 @@ export async function crawlVendorWebsite(params: {
             .filter((x): x is NonNullable<typeof x> => x !== null);
 
           if (mappedBatch.length > 0) {
-            const upserted = bulkUpsertCatalogItems(vendorStore.id, mappedBatch);
+            const upserted = await bulkUpsertCatalogItems(params.idToken, vendorStore.id, mappedBatch);
             savedCount += upserted.savedCount;
             for (const s of upserted.sampleItems) {
               if (sampleItems.length < 25) sampleItems.push(s);
@@ -1859,7 +1874,7 @@ export async function crawlVendorWebsite(params: {
           sitemapTotal: apiTotal || savedCount,
           reason: 'storefront_api',
         });
-        appendScraperLog(summaryLog);
+        await appendScraperLog(params.idToken, summaryLog);
         logs.unshift(summaryLog);
 
         return {
@@ -1901,7 +1916,7 @@ export async function crawlVendorWebsite(params: {
   };
 
   // Discover product URLs from /sitemap.xml (including recursive <sitemapindex>) & robots.txt Sitemap:
-  const sitemapProxy = pickNextProxy();
+  const sitemapProxy = await pickNextProxy(params.idToken);
   const sitemapEntries = await fetchSitemapProductEntries(
     validatedSeed,
     sitemapProxy.url,
@@ -1949,7 +1964,7 @@ export async function crawlVendorWebsite(params: {
       status: 'sitemap_index',
       message: `Saving ${chosen.length.toLocaleString('en-IN')} product(s) to ${vendorStore.name} in one batch…`,
     });
-    const batch = bulkUpsertCatalogItems(vendorStore.id, stubs);
+    const batch = await bulkUpsertCatalogItems(params.idToken, vendorStore.id, stubs);
     const summaryLog = buildSitemapSummaryLog({
       vendorStoreId: vendorStore.id,
       vendorStoreName: vendorStore.name,
@@ -1959,7 +1974,7 @@ export async function crawlVendorWebsite(params: {
       sitemapTotal: sitemapEntries.length,
       reason: 'sitemap_only',
     });
-    appendScraperLog(summaryLog);
+    await appendScraperLog(params.idToken, summaryLog);
     params.onProgress?.({
       current: batch.savedCount,
       total: chosen.length,
@@ -1990,6 +2005,7 @@ export async function crawlVendorWebsite(params: {
     visited.add(nextUrl);
 
     const res = await scrapeNurseryUrl({
+      idToken: params.idToken,
       url: nextUrl,
       vendorStoreId: vendorStore.id,
       onlyRelevantProducts: true,
@@ -2015,7 +2031,7 @@ export async function crawlVendorWebsite(params: {
       const stubs = remainingEntries.map((entry) =>
         buildSitemapStubEntry(entry, vendorStore, seedDomain, now)
       );
-      const batch = bulkUpsertCatalogItems(vendorStore.id, stubs);
+      const batch = await bulkUpsertCatalogItems(params.idToken, vendorStore.id, stubs);
       savedCount += batch.savedCount;
       for (const sample of batch.sampleItems) {
         if (savedItems.length < 25) savedItems.push(sample);
@@ -2029,7 +2045,7 @@ export async function crawlVendorWebsite(params: {
         sitemapTotal: sitemapEntries.length,
         reason: 'spa_detected',
       });
-      appendScraperLog(summaryLog);
+      await appendScraperLog(params.idToken, summaryLog);
       logs.unshift(summaryLog);
       return {
         vendorStoreId: vendorStore.id,
@@ -2074,7 +2090,7 @@ export async function crawlVendorWebsite(params: {
     }
   }
 
-  touchVendorStoreSynced(vendorStore.id);
+  await touchVendorStoreSynced(params.idToken, vendorStore.id);
 
   return {
     vendorStoreId: vendorStore.id,

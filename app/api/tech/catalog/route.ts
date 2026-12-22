@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { isValidCsrfRequest, requireRole } from '@/lib/server/auth';
-import { queryCatalogItems, upsertCatalogItem } from '@/lib/server/catalogStore';
+import {
+  getCatalogErrorMeta,
+  queryCatalogItems,
+  requireFirebaseIdToken,
+  upsertCatalogItem,
+} from '@/lib/server/catalogStore';
 import type {
   CatalogAvailabilityStatus,
   CatalogItemCategory,
@@ -56,16 +61,22 @@ export async function GET(req: Request) {
     ? (rawOrigin as VendorDataSourceType)
     : 'all';
 
-  const result = queryCatalogItems({
-    search,
-    availability,
-    category,
-    vendorStoreId,
-    dataOrigin,
-    page: Number.isFinite(page) ? page : 1,
-    pageSize: Number.isFinite(pageSize) ? pageSize : 50,
-  });
-  return NextResponse.json(result);
+  try {
+    const idToken = requireFirebaseIdToken(req);
+    const result = await queryCatalogItems(idToken, {
+      search,
+      availability,
+      category,
+      vendorStoreId,
+      dataOrigin,
+      page: Number.isFinite(page) ? page : 1,
+      pageSize: Number.isFinite(pageSize) ? pageSize : 50,
+    });
+    return NextResponse.json(result);
+  } catch (err) {
+    const meta = getCatalogErrorMeta(err);
+    return NextResponse.json(meta.body, { status: meta.status });
+  }
 }
 
 export async function POST(req: Request) {
@@ -119,40 +130,49 @@ export async function POST(req: Request) {
       ? null
       : Math.max(0, Number(body.mrp) || 0);
 
-  const now = new Date().toISOString();
-  const saved = upsertCatalogItem({
-    vendorStoreId:
-      typeof body.vendorStoreId === 'string' && body.vendorStoreId.trim()
-        ? body.vendorStoreId.trim()
-        : undefined,
-    dataOrigin: 'manual',
-    sourceUrl: parsedUrl.toString(),
-    sourceDomain: parsedUrl.hostname.toLowerCase(),
-    productName: productName.slice(0, 200),
-    botanicalName:
-      typeof body.botanicalName === 'string' ? body.botanicalName.trim().slice(0, 120) : undefined,
-    category,
-    breadcrumbs: Array.isArray(body.breadcrumbs)
-      ? body.breadcrumbs.filter((b): b is string => typeof b === 'string').slice(0, 10)
-      : [],
-    price,
-    mrp,
-    currency: typeof body.currency === 'string' && body.currency.trim() ? body.currency.trim().toUpperCase().slice(0, 8) : 'INR',
-    potOrBagSize:
-      typeof body.potOrBagSize === 'string' ? body.potOrBagSize.trim().slice(0, 80) : undefined,
-    availability,
-    features: Array.isArray(body.features)
-      ? body.features.filter((f): f is string => typeof f === 'string').slice(0, 12)
-      : [],
-    description: typeof body.description === 'string' ? body.description.trim().slice(0, 1500) : '',
-    benefits: [],
-    careTips: [],
-    idealSoilMix:
-      typeof body.idealSoilMix === 'string' ? body.idealSoilMix.trim().slice(0, 400) : undefined,
-    faqs: [],
-    extractionMethod: 'seed',
-    scrapedAt: now,
-  });
+  try {
+    const idToken = requireFirebaseIdToken(req);
+    const now = new Date().toISOString();
+    const saved = await upsertCatalogItem(idToken, {
+      vendorStoreId:
+        typeof body.vendorStoreId === 'string' && body.vendorStoreId.trim()
+          ? body.vendorStoreId.trim()
+          : undefined,
+      dataOrigin: 'manual',
+      sourceUrl: parsedUrl.toString(),
+      sourceDomain: parsedUrl.hostname.toLowerCase(),
+      productName: productName.slice(0, 200),
+      botanicalName:
+        typeof body.botanicalName === 'string' ? body.botanicalName.trim().slice(0, 120) : undefined,
+      category,
+      breadcrumbs: Array.isArray(body.breadcrumbs)
+        ? body.breadcrumbs.filter((b): b is string => typeof b === 'string').slice(0, 10)
+        : [],
+      price,
+      mrp,
+      currency:
+        typeof body.currency === 'string' && body.currency.trim()
+          ? body.currency.trim().toUpperCase().slice(0, 8)
+          : 'INR',
+      potOrBagSize:
+        typeof body.potOrBagSize === 'string' ? body.potOrBagSize.trim().slice(0, 80) : undefined,
+      availability,
+      features: Array.isArray(body.features)
+        ? body.features.filter((f): f is string => typeof f === 'string').slice(0, 12)
+        : [],
+      description: typeof body.description === 'string' ? body.description.trim().slice(0, 1500) : '',
+      benefits: [],
+      careTips: [],
+      idealSoilMix:
+        typeof body.idealSoilMix === 'string' ? body.idealSoilMix.trim().slice(0, 400) : undefined,
+      faqs: [],
+      extractionMethod: 'seed',
+      scrapedAt: now,
+    });
 
-  return NextResponse.json({ item: saved }, { status: 201 });
+    return NextResponse.json({ item: saved }, { status: 201 });
+  } catch (err) {
+    const meta = getCatalogErrorMeta(err);
+    return NextResponse.json(meta.body, { status: meta.status });
+  }
 }

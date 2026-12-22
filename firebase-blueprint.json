@@ -1039,6 +1039,109 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "VendorStore": {
+      "title": "VendorStore",
+      "description": "Configured plant nursery or garden material vendor store sourced via polite scraping, direct vendor feed, or manual entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "domain": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "websiteUrl": { "type": "string", "minLength": 8, "maxLength": 400 },
+        "dataSourceType": { "type": "string", "enum": ["scraped", "vendor_direct", "manual"], "maxLength": 24 },
+        "isActive": { "type": "boolean" },
+        "isPreferred": { "type": "boolean" },
+        "city": { "type": "string", "maxLength": 120 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "paymentTerms": { "type": "string", "maxLength": 160 },
+        "deliverySlaDays": { "type": "number" },
+        "linkedContractId": { "type": "string", "maxLength": 128 },
+        "crawlEnabled": { "type": "boolean" },
+        "maxPagesPerCrawl": { "type": "number" },
+        "directFeedEndpoint": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "lastSyncedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "domain", "websiteUrl", "dataSourceType", "isActive", "isPreferred", "crawlEnabled", "maxPagesPerCrawl", "createdAt", "updatedAt"]
+    },
+    "CatalogItem": {
+      "title": "CatalogItem",
+      "description": "Scraped or vendor-direct plant/material record stored under its parent vendor store.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorStoreId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorStoreName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dataOrigin": { "type": "string", "enum": ["scraped", "vendor_direct", "manual"], "maxLength": 24 },
+        "sourceUrl": { "type": "string", "minLength": 8, "maxLength": 1000 },
+        "sourceDomain": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "botanicalName": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "enum": ["plant", "pot", "soil_mix", "compost", "fertilizer", "seed", "tool", "decor", "other"], "maxLength": 24 },
+        "breadcrumbs": { "type": "array" },
+        "price": { "type": "number" },
+        "mrp": { "type": "number" },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 12 },
+        "potOrBagSize": { "type": "string", "maxLength": 120 },
+        "availability": { "type": "string", "enum": ["In Stock", "Low Stock", "Out of Stock", "Pre-Order", "Unknown"], "maxLength": 24 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "features": { "type": "array" },
+        "description": { "type": "string", "maxLength": 8000 },
+        "benefits": { "type": "array" },
+        "careTips": { "type": "array" },
+        "idealSoilMix": { "type": "string", "maxLength": 1000 },
+        "faqs": { "type": "array" },
+        "extractionMethod": { "type": "string", "enum": ["json_ld", "dom_structured", "gemini_ai", "seed", "vendor_feed", "sitemap_index", "storefront_api"], "maxLength": 24 },
+        "scrapedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "vendorStoreId", "vendorStoreName", "dataOrigin", "sourceUrl", "sourceDomain", "productName", "category", "breadcrumbs", "currency", "availability", "features", "description", "benefits", "careTips", "faqs", "extractionMethod", "scrapedAt", "createdAt", "updatedAt"]
+    },
+    "ScraperLog": {
+      "title": "ScraperLog",
+      "description": "Immutable polite scraper run log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorStoreId": { "type": "string", "maxLength": 128 },
+        "vendorStoreName": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 1000 },
+        "domain": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["success", "blocked_robots", "skipped_irrelevant", "error"], "maxLength": 24 },
+        "httpStatus": { "type": "number" },
+        "delayAppliedMs": { "type": "number" },
+        "proxyUsed": { "type": "string", "maxLength": 200 },
+        "robotsAllowed": { "type": "boolean" },
+        "extractionMethod": { "type": "string", "maxLength": 24 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 300 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "startedAt": { "type": "string", "maxLength": 40 },
+        "finishedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "url", "domain", "status", "delayAppliedMs", "proxyUsed", "robotsAllowed", "message", "startedAt", "finishedAt", "createdAt"]
+    },
+    "ScraperSettings": {
+      "title": "ScraperSettings",
+      "description": "Global scraper politeness and proxy rotation settings.",
+      "type": "object",
+      "properties": {
+        "minDelayMs": { "type": "number" },
+        "maxDelayMs": { "type": "number" },
+        "respectRobotsTxt": { "type": "boolean" },
+        "useAiParser": { "type": "boolean" },
+        "proxyRotationMode": { "type": "string", "enum": ["round_robin", "random"], "maxLength": 16 },
+        "proxyUrls": { "type": "array" },
+        "proxyCursor": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["minDelayMs", "maxDelayMs", "respectRobotsTxt", "useAiParser", "proxyRotationMode", "proxyUrls", "proxyCursor", "updatedAt"]
     }
   },
   "firestore": {
@@ -1077,6 +1180,22 @@
     "/visitors/{visitorId}/whatsappMessages/{messageId}": {
       "schema": { "$ref": "#/entities/WhatsAppMessage" },
       "description": "WhatsApp communication logs isolated per visitor."
+    },
+    "/vendorStores/{storeId}": {
+      "schema": { "$ref": "#/entities/VendorStore" },
+      "description": "Admin-managed plant nursery and garden material vendor store registry."
+    },
+    "/vendorStores/{storeId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/CatalogItem" },
+      "description": "Scraped and vendor-direct plant/material catalog records under each vendor store."
+    },
+    "/scraperLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ScraperLog" },
+      "description": "Immutable scraper run log entries visible only to verified catalog admins."
+    },
+    "/scraperSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/ScraperSettings" },
+      "description": "Polite scraper rate-limit and proxy configuration restricted to verified catalog admins."
     }
   }
 }
