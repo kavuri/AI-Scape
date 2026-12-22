@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Database,
+  Download,
   ExternalLink,
   Globe,
   Plus,
@@ -69,13 +70,14 @@ export default function OwnerVendorStoresView({
   const [paymentTerms, setPaymentTerms] = useState('Net 15 Days');
   const [deliverySlaDays, setDeliverySlaDays] = useState('2');
   const [linkedContractId, setLinkedContractId] = useState('');
-  const [maxPagesPerCrawl, setMaxPagesPerCrawl] = useState('6');
+  const [maxPagesPerCrawl, setMaxPagesPerCrawl] = useState('500');
   const [directFeedEndpoint, setDirectFeedEndpoint] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
 
   // Inspect catalog modal
   const [inspectStore, setInspectStore] = useState<VendorStoreWithStats | null>(null);
+  const [confirmClearScraped, setConfirmClearScraped] = useState(false);
 
   // Direct vendor feed import modal
   const [importStore, setImportStore] = useState<VendorStoreWithStats | null>(null);
@@ -117,7 +119,7 @@ export default function OwnerVendorStoresView({
           paymentTerms: paymentTerms.trim() || undefined,
           deliverySlaDays: Number(deliverySlaDays) || 2,
           linkedContractId: linkedContractId || null,
-          maxPagesPerCrawl: Number(maxPagesPerCrawl) || 6,
+          maxPagesPerCrawl: Math.max(1, Math.min(50000, Number(maxPagesPerCrawl) || 500)),
           directFeedEndpoint: directFeedEndpoint.trim() || undefined,
           notes: notes.trim() || undefined,
         }),
@@ -168,6 +170,7 @@ export default function OwnerVendorStoresView({
       const res = await ownerApiFetch<{
         crawl: {
           visitedCount: number;
+          savedCount?: number;
           savedItems: ScrapedPlantCatalogItem[];
           skippedIrrelevantCount: number;
           blockedCount: number;
@@ -179,16 +182,46 @@ export default function OwnerVendorStoresView({
         body: JSON.stringify({
           vendorStoreId: store.id,
           seedUrl: store.websiteUrl,
-          maxPages: Math.min(10, store.maxPagesPerCrawl || 6),
+          maxPages: Math.min(50000, store.maxPagesPerCrawl || 500),
+          sitemapOnly: (store.maxPagesPerCrawl || 500) >= 100,
         }),
       });
       setWorkspace(res.snapshot);
-      const { savedItems, visitedCount, skippedIrrelevantCount } = res.crawl;
+      const { savedItems, savedCount, visitedCount, skippedIrrelevantCount } = res.crawl;
+      const totalSaved = savedCount ?? savedItems.length;
       onToast(
-        `Crawled ${visitedCount} page(s) from ${store.name}: saved ${savedItems.length} product(s), skipped ${skippedIrrelevantCount} non-product page(s).`
+        `Crawled ${visitedCount.toLocaleString('en-IN')} page(s) from ${store.name}: saved ${totalSaved.toLocaleString('en-IN')} product(s), skipped ${skippedIrrelevantCount.toLocaleString('en-IN')} non-product page(s).`
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Crawl failed.', 'error');
+    } finally {
+      setBusyStoreId(null);
+    }
+  }
+
+  async function handleClearScrapedItems(store: VendorStoreWithStats) {
+    setBusyStoreId(store.id);
+    try {
+      const res = await ownerApiFetch<{
+        deletedCount: number;
+        remainingCount: number;
+        snapshot: TechWorkspaceResponse;
+      }>('/api/tech/catalog/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({
+          vendorStoreId: store.id,
+          onlyScraped: true,
+        }),
+      });
+      setWorkspace(res.snapshot);
+      const updatedStore = res.snapshot.vendorStores.find((s) => s.id === store.id) || null;
+      setInspectStore(updatedStore);
+      setConfirmClearScraped(false);
+      onToast(
+        `Cleared ${res.deletedCount.toLocaleString('en-IN')} scraped item(s) from ${store.name}.`
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to clear scraped items.', 'error');
     } finally {
       setBusyStoreId(null);
     }
@@ -645,7 +678,7 @@ export default function OwnerVendorStoresView({
                 <input
                   type="number"
                   min={1}
-                  max={10}
+                  max={50000}
                   value={maxPagesPerCrawl}
                   onChange={(e) => setMaxPagesPerCrawl(e.target.value)}
                   className="h-9 w-full rounded-lg border border-[#D7D1C4] bg-white px-3 text-sm tabular-nums"
@@ -707,29 +740,85 @@ export default function OwnerVendorStoresView({
       {inspectStore && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-black/35"
-          onClick={() => setInspectStore(null)}
+          onClick={() => {
+            setInspectStore(null);
+            setConfirmClearScraped(false);
+          }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="flex h-full w-full max-w-xl flex-col bg-[#FAF8F4] border-l border-[#E4DFD4] shadow-2xl"
           >
-            <div className="flex items-center justify-between border-b border-[#E4DFD4] px-5 py-4">
-              <div>
-                <h3 className="font-display text-lg font-medium text-[#1D241E]">
+            <div className="flex items-center justify-between gap-2 border-b border-[#E4DFD4] px-5 py-4">
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-medium text-[#1D241E] truncate">
                   {inspectStore.name}
                 </h3>
-                <p className="text-xs text-[#6B746C]">
-                  {inspectedItems.length} item(s) · {SOURCE_LABELS[inspectStore.dataSourceType]}
+                <p className="text-xs text-[#6B746C] tabular-nums">
+                  {inspectStore.itemCount.toLocaleString('en-IN')} total ({inspectStore.scrapedCount.toLocaleString('en-IN')} scraped) · {SOURCE_LABELS[inspectStore.dataSourceType]}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setInspectStore(null)}
-                className="rounded-lg border border-[#E4DFD4] bg-white p-1.5 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {inspectStore.itemCount > 0 && !confirmClearScraped && (
+                  <a
+                    href={`/api/tech/catalog/export?format=csv&vendorStoreId=${encodeURIComponent(inspectStore.id)}`}
+                    download
+                    onClick={() =>
+                      onToast(`Streaming CSV export for ${inspectStore.name}…`)
+                    }
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#DCD6C8] bg-white px-2.5 text-xs font-medium text-[#1D241E] hover:bg-[#F3EFE6] whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export All
+                  </a>
+                )}
+                {inspectStore.scrapedCount > 0 && !confirmClearScraped && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearScraped(true)}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E6B8AC] bg-[#FCEAE6] px-2.5 text-xs font-medium text-[#963B25] hover:bg-[#F7DCD5] cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Clear Scraped
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectStore(null);
+                    setConfirmClearScraped(false);
+                  }}
+                  className="rounded-lg border border-[#E4DFD4] bg-white p-1.5 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
+            {confirmClearScraped && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6B8AC] bg-[#FCEAE6] px-5 py-3 text-xs">
+                <span className="font-medium text-[#8C3B28]">
+                  Delete all {inspectStore.scrapedCount.toLocaleString('en-IN')} scraped item(s)
+                  from {inspectStore.name}?
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearScraped(false)}
+                    className="h-7 rounded-md border border-[#E0CFC6] bg-white px-2.5 font-medium text-[#434B44] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyStoreId === inspectStore.id}
+                    onClick={() => void handleClearScrapedItems(inspectStore)}
+                    className="h-7 rounded-md bg-[#963B25] px-2.5 font-medium text-white hover:bg-[#7A2F1D] disabled:opacity-60 cursor-pointer"
+                  >
+                    {busyStoreId === inspectStore.id ? 'Clearing…' : 'Confirm Delete'}
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="flex-1 overflow-y-auto divide-y divide-[#ECE7DC] px-5">
               {inspectedItems.length === 0 ? (
                 <p className="py-10 text-center text-sm text-[#6B746C]">
@@ -753,6 +842,13 @@ export default function OwnerVendorStoresView({
                     </span>
                   </div>
                 ))
+              )}
+              {inspectStore.itemCount > inspectedItems.length && (
+                <p className="py-3 text-center text-[11px] text-[#6B746C] tabular-nums">
+                  Showing latest {inspectedItems.length} of{' '}
+                  {inspectStore.itemCount.toLocaleString('en-IN')} items. Browse all records in the
+                  Tech Catalog console.
+                </p>
               )}
             </div>
           </div>

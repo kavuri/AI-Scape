@@ -384,7 +384,7 @@ export function ensureVendorStoreForUrl(
     isActive: true,
     isPreferred: false,
     crawlEnabled: true,
-    maxPagesPerCrawl: 6,
+    maxPagesPerCrawl: 500,
     lastSyncedAt: null,
     createdAt: now,
     updatedAt: now,
@@ -445,7 +445,7 @@ export function createVendorStore(input: {
         : undefined,
     linkedContractId: input.linkedContractId || null,
     crawlEnabled: input.crawlEnabled ?? true,
-    maxPagesPerCrawl: Math.max(1, Math.min(10, Math.round(input.maxPagesPerCrawl ?? 6))),
+    maxPagesPerCrawl: Math.max(1, Math.min(50000, Math.round(input.maxPagesPerCrawl ?? 500))),
     directFeedEndpoint: input.directFeedEndpoint?.trim().slice(0, 300) || undefined,
     notes: input.notes?.trim().slice(0, 600) || undefined,
     lastSyncedAt: null,
@@ -526,7 +526,7 @@ export function updateVendorStore(
       : {}),
     ...(typeof patch.crawlEnabled === 'boolean' ? { crawlEnabled: patch.crawlEnabled } : {}),
     ...(patch.maxPagesPerCrawl !== undefined
-      ? { maxPagesPerCrawl: Math.max(1, Math.min(10, Math.round(patch.maxPagesPerCrawl))) }
+      ? { maxPagesPerCrawl: Math.max(1, Math.min(50000, Math.round(patch.maxPagesPerCrawl))) }
       : {}),
     ...(patch.directFeedEndpoint !== undefined
       ? { directFeedEndpoint: patch.directFeedEndpoint?.trim().slice(0, 300) || undefined }
@@ -568,34 +568,319 @@ export function touchVendorStoreSynced(id: string): void {
   saveDb(db);
 }
 
-export function listCatalogItems(params?: {
+export function queryCatalogItems(params?: {
   search?: string;
   availability?: CatalogAvailabilityStatus | 'all';
   category?: string;
   vendorStoreId?: string;
-}): ScrapedPlantCatalogItem[] {
-  const db = loadDb();
+  dataOrigin?: VendorDataSourceType | 'all';
+  page?: number;
+  pageSize?: number;
+}): {
+  items: ScrapedPlantCatalogItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+} {
+  const all = listCatalogItems(params);
+  const pageSize = Math.max(1, Math.min(200, Math.round(params?.pageSize ?? 50)));
+  const total = all.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.max(1, Math.min(totalPages, Math.round(params?.page ?? 1)));
+  const start = (page - 1) * pageSize;
+  return {
+    items: all.slice(start, start + pageSize),
+    total,
+    page,
+    pageSize,
+    totalPages,
+  };
+}
+
+export interface CatalogFilterParams {
+  search?: string;
+  availability?: CatalogAvailabilityStatus | 'all';
+  category?: string;
+  vendorStoreId?: string;
+  dataOrigin?: VendorDataSourceType | 'all';
+}
+
+function matchesCatalogFilter(item: ScrapedPlantCatalogItem, params?: CatalogFilterParams): boolean {
   const q = (params?.search || '').trim().toLowerCase();
   const avail = params?.availability || 'all';
   const cat = (params?.category || 'all').toLowerCase();
   const storeId = (params?.vendorStoreId || 'all').trim();
+  const origin = params?.dataOrigin || 'all';
+  const itemOrigin = item.dataOrigin || 'scraped';
 
+  if (storeId !== 'all' && item.vendorStoreId !== storeId) return false;
+  if (origin !== 'all' && itemOrigin !== origin) return false;
+  if (avail !== 'all' && item.availability !== avail) return false;
+  if (cat !== 'all' && String(item.category || '').toLowerCase() !== cat) return false;
+  if (!q) return true;
+
+  return (
+    String(item.productName || '').toLowerCase().includes(q) ||
+    String(item.vendorStoreName || '').toLowerCase().includes(q) ||
+    String(item.botanicalName || '').toLowerCase().includes(q) ||
+    String(item.sourceDomain || '').toLowerCase().includes(q) ||
+    (Array.isArray(item.breadcrumbs) &&
+      item.breadcrumbs.some((b) => String(b).toLowerCase().includes(q))) ||
+    (Array.isArray(item.features) && item.features.some((f) => String(f).toLowerCase().includes(q)))
+  );
+}
+
+export function listCatalogItems(params?: CatalogFilterParams): ScrapedPlantCatalogItem[] {
+  const db = loadDb();
   return db.items
-    .filter((item) => {
-      if (storeId !== 'all' && item.vendorStoreId !== storeId) return false;
-      if (avail !== 'all' && item.availability !== avail) return false;
-      if (cat !== 'all' && item.category.toLowerCase() !== cat) return false;
-      if (!q) return true;
-      return (
-        item.productName.toLowerCase().includes(q) ||
-        item.vendorStoreName.toLowerCase().includes(q) ||
-        (item.botanicalName || '').toLowerCase().includes(q) ||
-        item.sourceDomain.toLowerCase().includes(q) ||
-        item.breadcrumbs.some((b) => b.toLowerCase().includes(q)) ||
-        item.features.some((f) => f.toLowerCase().includes(q))
-      );
-    })
+    .filter((item) => matchesCatalogFilter(item, params))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/**
+ * Streams matching catalog items directly from `data/nursery_catalog.json` using a
+ * bounded 64 KB read buffer and chunked string parsing so exports of 50,000+ items
+ * never load the full catalog file into Node.js memory.
+ */
+export async function* streamCatalogItems(
+  params?: CatalogFilterParams,
+  signal?: AbortSignal
+): AsyncGenerator<ScrapedPlantCatalogItem, void, void> {
+  if (!fs.existsSync(DB_FILE_PATH)) {
+    return;
+  }
+
+  const stream = fs.createReadStream(DB_FILE_PATH, {
+    encoding: 'utf8',
+    highWaterMark: 64 * 1024,
+  });
+
+  const onAbort = () => {
+    stream.destroy();
+  };
+  if (signal) {
+    if (signal.aborted) {
+      stream.destroy();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  // Parser state across 64 KB chunks
+  let mode: 'seek_key' | 'seek_colon' | 'seek_array' | 'in_array' | 'done' = 'seek_key';
+  let depth = 0; // JSON nesting depth before entering items[]
+  let arrayDepth = 0; // Nesting depth inside a single item object in items[]
+  let inString = false;
+  let escaped = false;
+  let capturingKey = false;
+  let keyParts: string[] = [];
+  let itemParts: string[] = [];
+
+  try {
+    for await (const rawChunk of stream) {
+      if (signal?.aborted) break;
+      const chunk = typeof rawChunk === 'string' ? rawChunk : String(rawChunk);
+      const len = chunk.length;
+      let itemSliceStart = arrayDepth > 0 ? 0 : -1;
+      let keySliceStart = capturingKey ? 0 : -1;
+
+      for (let i = 0; i < len; i++) {
+        const ch = chunk.charCodeAt(i);
+
+        if (inString) {
+          if (escaped) {
+            escaped = false;
+            continue;
+          }
+          if (ch === 92 /* \ */) {
+            escaped = true;
+            continue;
+          }
+          if (ch === 34 /* " */) {
+            inString = false;
+            if (capturingKey) {
+              if (keySliceStart >= 0 && i > keySliceStart) {
+                keyParts.push(chunk.slice(keySliceStart, i));
+              }
+              const keyName = keyParts.join('');
+              keyParts = [];
+              capturingKey = false;
+              keySliceStart = -1;
+              if (keyName === 'items') {
+                mode = 'seek_colon';
+              }
+            }
+          }
+          continue;
+        }
+
+        // Not inside a string literal
+        if (ch === 34 /* " */) {
+          inString = true;
+          if (mode === 'seek_key' && depth === 1) {
+            capturingKey = true;
+            keyParts = [];
+            keySliceStart = i + 1;
+          }
+          continue;
+        }
+
+        if (mode === 'in_array') {
+          if (arrayDepth === 0) {
+            if (ch === 123 /* { */) {
+              arrayDepth = 1;
+              itemParts = [];
+              itemSliceStart = i;
+            } else if (ch === 93 /* ] */) {
+              mode = 'done';
+              break;
+            }
+          } else {
+            if (ch === 123 /* { */ || ch === 91 /* [ */) {
+              arrayDepth++;
+            } else if (ch === 125 /* } */ || ch === 93 /* ] */) {
+              arrayDepth--;
+              if (arrayDepth === 0) {
+                if (itemSliceStart >= 0) {
+                  itemParts.push(chunk.slice(itemSliceStart, i + 1));
+                }
+                const rawItem = itemParts.join('');
+                itemParts = [];
+                itemSliceStart = -1;
+                try {
+                  if (signal?.aborted) break;
+                  const parsed = JSON.parse(rawItem) as ScrapedPlantCatalogItem;
+                  if (parsed && typeof parsed === 'object' && matchesCatalogFilter(parsed, params)) {
+                    yield parsed;
+                  }
+                } catch {
+                  // Skip malformed entry instead of aborting full export
+                }
+              }
+            }
+          }
+          continue;
+        }
+
+        if (mode === 'seek_colon') {
+          if (ch === 58 /* : */) {
+            mode = 'seek_array';
+          } else if (ch !== 32 && ch !== 9 && ch !== 10 && ch !== 13) {
+            mode = 'seek_key';
+          }
+          continue;
+        }
+
+        if (mode === 'seek_array') {
+          if (ch === 91 /* [ */) {
+            mode = 'in_array';
+            arrayDepth = 0;
+          } else if (ch !== 32 && ch !== 9 && ch !== 10 && ch !== 13) {
+            mode = 'seek_key';
+          }
+          continue;
+        }
+
+        // seek_key mode: track nesting depth so we only match top-level "items"
+        if (ch === 123 /* { */ || ch === 91 /* [ */) {
+          depth++;
+        } else if (ch === 125 /* } */ || ch === 93 /* ] */) {
+          depth = Math.max(0, depth - 1);
+        }
+      }
+
+      if (capturingKey && keySliceStart >= 0 && keySliceStart < len) {
+        keyParts.push(chunk.slice(keySliceStart));
+      }
+      if (mode === 'in_array' && arrayDepth > 0 && itemSliceStart >= 0 && itemSliceStart < len) {
+        itemParts.push(chunk.slice(itemSliceStart));
+      }
+      if (mode === 'done') break;
+    }
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (!(signal?.aborted && (code === 'ERR_STREAM_PREMATURE_CLOSE' || code === 'ABORT_ERR'))) {
+      throw err;
+    }
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onAbort);
+    }
+    if (!stream.destroyed) {
+      stream.destroy();
+    }
+  }
+}
+
+export function bulkUpsertCatalogItems(
+  vendorStoreId: string,
+  entries: Array<
+    Omit<
+      ScrapedPlantCatalogItem,
+      'id' | 'updatedAt' | 'vendorStoreId' | 'vendorStoreName' | 'dataOrigin'
+    > & {
+      dataOrigin?: VendorDataSourceType;
+    }
+  >
+): { savedCount: number; sampleItems: ScrapedPlantCatalogItem[] } {
+  if (entries.length === 0) return { savedCount: 0, sampleItems: [] };
+  const db = loadDb();
+  const storeIdx = db.vendorStores.findIndex((s) => s.id === vendorStoreId);
+  if (storeIdx < 0) return { savedCount: 0, sampleItems: [] };
+  const store = db.vendorStores[storeIdx];
+  const now = new Date().toISOString();
+
+  // Index existing items for this store by lowercase sourceUrl for O(1) upsert
+  const indexByUrl = new Map<string, number>();
+  for (let i = 0; i < db.items.length; i++) {
+    const it = db.items[i];
+    if (it.vendorStoreId === store.id) {
+      indexByUrl.set(it.sourceUrl.toLowerCase(), i);
+    }
+  }
+
+  const sampleItems: ScrapedPlantCatalogItem[] = [];
+  for (const item of entries) {
+    const normalizedUrl = item.sourceUrl.trim();
+    const urlKey = normalizedUrl.toLowerCase();
+    const existingIdx = indexByUrl.get(urlKey);
+    const deterministicId =
+      existingIdx !== undefined
+        ? db.items[existingIdx].id
+        : `cat_${crypto
+            .createHash('sha256')
+            .update(`${store.id}:${normalizedUrl}`)
+            .digest('hex')
+            .slice(0, 12)}`;
+
+    const saved: ScrapedPlantCatalogItem = {
+      ...item,
+      id: deterministicId,
+      vendorStoreId: store.id,
+      vendorStoreName: store.name,
+      dataOrigin: item.dataOrigin || 'scraped',
+      sourceUrl: normalizedUrl,
+      updatedAt: now,
+    };
+
+    if (existingIdx !== undefined) {
+      db.items[existingIdx] = saved;
+    } else {
+      indexByUrl.set(urlKey, db.items.length);
+      db.items.push(saved);
+    }
+    if (sampleItems.length < 25) sampleItems.push(saved);
+  }
+
+  db.vendorStores[storeIdx] = {
+    ...store,
+    lastSyncedAt: now,
+    updatedAt: now,
+  };
+
+  saveDb(db);
+  return { savedCount: entries.length, sampleItems };
 }
 
 export function upsertCatalogItem(
@@ -715,6 +1000,33 @@ export function deleteCatalogItem(id: string): boolean {
   return true;
 }
 
+export function bulkDeleteCatalogItems(options: {
+  ids?: string[];
+  vendorStoreId?: string;
+  onlyScraped?: boolean;
+  deleteAll?: boolean;
+}): { deletedCount: number; remainingCount: number } {
+  const db = loadDb();
+  const before = db.items.length;
+
+  if (Array.isArray(options.ids) && options.ids.length > 0) {
+    const idSet = new Set(options.ids);
+    db.items = db.items.filter((i) => !idSet.has(i.id));
+  } else if (options.vendorStoreId && options.vendorStoreId !== 'all') {
+    db.items = db.items.filter((i) => {
+      if (i.vendorStoreId !== options.vendorStoreId) return true;
+      if (options.onlyScraped) return i.dataOrigin !== 'scraped';
+      return false;
+    });
+  } else if (options.deleteAll) {
+    db.items = options.onlyScraped ? db.items.filter((i) => i.dataOrigin !== 'scraped') : [];
+  }
+
+  const deletedCount = before - db.items.length;
+  if (deletedCount > 0) saveDb(db);
+  return { deletedCount, remainingCount: db.items.length };
+}
+
 export function appendScraperLog(log: ScraperRunLog): void {
   const db = loadDb();
   db.logs.unshift(log);
@@ -790,7 +1102,9 @@ export function getTechWorkspaceSnapshot(): TechWorkspaceResponse {
 
   return {
     vendorStores,
-    catalog: [...db.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    catalog: [...db.items]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 250),
     logs: db.logs.slice(0, 60),
     settings: {
       minDelayMs: db.settings.minDelayMs,

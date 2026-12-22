@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { isValidCsrfRequest, requireRole } from '@/lib/server/auth';
-import { listCatalogItems, upsertCatalogItem } from '@/lib/server/catalogStore';
-import type { CatalogAvailabilityStatus, CatalogItemCategory } from '@/lib/types';
+import { queryCatalogItems, upsertCatalogItem } from '@/lib/server/catalogStore';
+import type {
+  CatalogAvailabilityStatus,
+  CatalogItemCategory,
+  VendorDataSourceType,
+} from '@/lib/types';
 
 export const runtime = 'nodejs';
 
@@ -25,6 +29,8 @@ const VALID_CATEGORIES: ReadonlyArray<CatalogItemCategory> = [
   'other',
 ];
 
+const VALID_ORIGINS: ReadonlyArray<VendorDataSourceType> = ['scraped', 'vendor_direct', 'manual'];
+
 export async function GET(req: Request) {
   const auth = requireRole(req, ['tech', 'owner']);
   if ('errorResponse' in auth) return auth.errorResponse;
@@ -34,6 +40,9 @@ export async function GET(req: Request) {
   const rawAvail = url.searchParams.get('availability') || 'all';
   const category = url.searchParams.get('category') || 'all';
   const vendorStoreId = url.searchParams.get('vendorStoreId') || 'all';
+  const rawOrigin = url.searchParams.get('dataOrigin') || 'all';
+  const page = Number(url.searchParams.get('page') || '1');
+  const pageSize = Number(url.searchParams.get('pageSize') || '50');
 
   const availability: CatalogAvailabilityStatus | 'all' = VALID_AVAILABILITIES.includes(
     rawAvail as CatalogAvailabilityStatus
@@ -41,8 +50,22 @@ export async function GET(req: Request) {
     ? (rawAvail as CatalogAvailabilityStatus)
     : 'all';
 
-  const items = listCatalogItems({ search, availability, category, vendorStoreId });
-  return NextResponse.json({ items, total: items.length });
+  const dataOrigin: VendorDataSourceType | 'all' = VALID_ORIGINS.includes(
+    rawOrigin as VendorDataSourceType
+  )
+    ? (rawOrigin as VendorDataSourceType)
+    : 'all';
+
+  const result = queryCatalogItems({
+    search,
+    availability,
+    category,
+    vendorStoreId,
+    dataOrigin,
+    page: Number.isFinite(page) ? page : 1,
+    pageSize: Number.isFinite(pageSize) ? pageSize : 50,
+  });
+  return NextResponse.json(result);
 }
 
 export async function POST(req: Request) {

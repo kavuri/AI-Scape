@@ -1025,7 +1025,14 @@ export interface ScrapedPlantCatalogItem {
   careTips: CatalogCareTip[];
   idealSoilMix?: string;
   faqs: CatalogFaq[];
-  extractionMethod: 'json_ld' | 'dom_structured' | 'gemini_ai' | 'seed' | 'vendor_feed';
+  extractionMethod:
+    | 'json_ld'
+    | 'dom_structured'
+    | 'gemini_ai'
+    | 'seed'
+    | 'vendor_feed'
+    | 'sitemap_index'
+    | 'storefront_api';
   scrapedAt: string;
   updatedAt: string;
 }

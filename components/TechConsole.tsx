@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Cpu,
@@ -86,6 +88,8 @@ const METHOD_LABELS: Record<ScrapedPlantCatalogItem['extractionMethod'], string>
   gemini_ai: 'AI Structured',
   seed: 'Reference Seed',
   vendor_feed: 'Vendor Feed',
+  sitemap_index: 'Sitemap Index',
+  storefront_api: 'Storefront API',
 };
 
 const ORIGIN_LABELS: Record<ScrapedPlantCatalogItem['dataOrigin'], string> = {
@@ -158,8 +162,11 @@ function availabilityDot(status: CatalogAvailabilityStatus): string {
 }
 
 function csvCell(val: unknown): string {
-  const str = String(val ?? '').replace(/"/g, '""');
-  return `"${str}"`;
+  let str = String(val ?? '');
+  if (typeof val === 'string' && str.length > 0 && /^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
 }
 
 async function techApiFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -194,7 +201,10 @@ export default function TechConsole({
   // Scrape & Crawl form state
   const [scrapeMode, setScrapeMode] = useState<'urls' | 'crawl'>('crawl');
   const [selectedVendorStoreId, setSelectedVendorStoreId] = useState<string>('auto');
-  const [crawlMaxPages, setCrawlMaxPages] = useState(6);
+  const [crawlMaxPages, setCrawlMaxPages] = useState(500);
+  const [crawlStartOffset, setCrawlStartOffset] = useState(0);
+  const [crawlFetchAll, setCrawlFetchAll] = useState(false);
+  const [crawlSitemapOnly, setCrawlSitemapOnly] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [overrideMinDelay, setOverrideMinDelay] = useState('');
   const [overrideMaxDelay, setOverrideMaxDelay] = useState('');
@@ -204,18 +214,38 @@ export default function TechConsole({
     vendorStoreId: string;
     vendorStoreName: string;
     visitedCount: number;
+    savedCount?: number;
     savedItems: ScrapedPlantCatalogItem[];
     skippedIrrelevantCount: number;
     blockedCount: number;
     errorCount: number;
+    spaDetected?: boolean;
+    sitemapProductCount?: number;
     logs: ScraperRunLog[];
   } | null>(null);
 
-  // Catalog filter state
+  // Catalog filter & server-side pagination state
   const [searchQuery, setSearchQuery] = useState('');
   const [vendorFilter, setVendorFilter] = useState<string>('all');
   const [availabilityFilter, setAvailabilityFilter] = useState<CatalogAvailabilityStatus | 'all'>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [dataOriginFilter, setDataOriginFilter] = useState<'all' | 'scraped' | 'vendor_direct' | 'manual'>('all');
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [catalogPageSize, setCatalogPageSize] = useState<50 | 100>(50);
+  const [pagedItems, setPagedItems] = useState<ScrapedPlantCatalogItem[]>([]);
+  const [pagedTotal, setPagedTotal] = useState(0);
+  const [pagedTotalPages, setPagedTotalPages] = useState(1);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+
+  // Bulk selection & delete modal state
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleteScope, setBulkDeleteScope] = useState<
+    'store_scraped' | 'store_all' | 'all_scraped' | 'all_items'
+  >('store_scraped');
+  const [bulkDeleteStoreId, setBulkDeleteStoreId] = useState<string>('');
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
 
   // Modals / Drawers
   const [selectedItem, setSelectedItem] = useState<ScrapedPlantCatalogItem | null>(null);
@@ -278,28 +308,89 @@ export default function TechConsole({
     }
   }, [syncSettingsFromSnapshot]);
 
+  const loadCatalogPage = useCallback(
+    async (pageOverride?: number) => {
+      const targetPage = pageOverride ?? catalogPage;
+      setCatalogLoading(true);
+      try {
+        const qs = new URLSearchParams({
+          page: String(targetPage),
+          pageSize: String(catalogPageSize),
+        });
+        if (searchQuery.trim()) qs.set('search', searchQuery.trim());
+        if (vendorFilter !== 'all') qs.set('vendorStoreId', vendorFilter);
+        if (availabilityFilter !== 'all') qs.set('availability', availabilityFilter);
+        if (categoryFilter !== 'all') qs.set('category', categoryFilter);
+        if (dataOriginFilter !== 'all') qs.set('dataOrigin', dataOriginFilter);
+
+        const data = await techApiFetch<{
+          items: ScrapedPlantCatalogItem[];
+          total: number;
+          page: number;
+          pageSize: number;
+          totalPages: number;
+        }>(`/api/tech/catalog?${qs.toString()}`);
+
+        setPagedItems(data.items);
+        setPagedTotal(data.total);
+        setPagedTotalPages(Math.max(1, data.totalPages));
+        if (data.page !== catalogPage) setCatalogPage(data.page);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to load catalog items.', 'error');
+      } finally {
+        setCatalogLoading(false);
+      }
+    },
+    [
+      catalogPage,
+      catalogPageSize,
+      searchQuery,
+      vendorFilter,
+      availabilityFilter,
+      categoryFilter,
+      dataOriginFilter,
+      showToast,
+    ]
+  );
+
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
 
-  const filteredCatalog = useMemo(() => {
-    const items = workspace?.catalog || [];
-    const q = searchQuery.trim().toLowerCase();
-    return items.filter((item) => {
-      if (vendorFilter !== 'all' && item.vendorStoreId !== vendorFilter) return false;
-      if (availabilityFilter !== 'all' && item.availability !== availabilityFilter) return false;
-      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
-      if (!q) return true;
-      return (
-        item.productName.toLowerCase().includes(q) ||
-        item.vendorStoreName.toLowerCase().includes(q) ||
-        (item.botanicalName || '').toLowerCase().includes(q) ||
-        item.sourceDomain.toLowerCase().includes(q) ||
-        item.breadcrumbs.some((b) => b.toLowerCase().includes(q)) ||
-        item.features.some((f) => f.toLowerCase().includes(q))
-      );
+  useEffect(() => {
+    if (activeTab === 'catalog') {
+      const timer = setTimeout(() => {
+        void loadCatalogPage();
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+  }, [activeTab, loadCatalogPage]);
+
+  const filteredCatalog = useMemo(() => pagedItems, [pagedItems]);
+
+  const allPageSelected =
+    pagedItems.length > 0 && pagedItems.every((item) => selectedIds.has(item.id));
+
+  const toggleSelectPage = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        for (const item of pagedItems) next.delete(item.id);
+      } else {
+        for (const item of pagedItems) next.add(item.id);
+      }
+      return next;
     });
-  }, [workspace, searchQuery, vendorFilter, availabilityFilter, categoryFilter]);
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const handleStartScrape = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,7 +425,10 @@ export default function TechConsole({
           method: 'POST',
           body: JSON.stringify({
             seedUrl,
-            maxPages: Math.max(1, Math.min(10, crawlMaxPages)),
+            maxPages: crawlFetchAll ? 50000 : Math.max(1, Math.min(50000, crawlMaxPages)),
+            startOffset: Math.max(0, Math.round(crawlStartOffset)),
+            fetchAll: crawlFetchAll,
+            sitemapOnly: crawlSitemapOnly,
             ...storeOverride,
             ...delayOverrides,
           }),
@@ -342,8 +436,10 @@ export default function TechConsole({
         setLastCrawl(res.crawl);
         setWorkspace(res.snapshot);
         syncSettingsFromSnapshot(res.snapshot);
+        if (activeTab === 'catalog') void loadCatalogPage(1);
+        const totalSaved = res.crawl.savedCount ?? res.crawl.savedItems.length;
         showToast(
-          `Crawled ${res.crawl.visitedCount} page(s) for ${res.crawl.vendorStoreName}: saved ${res.crawl.savedItems.length} product(s), skipped ${res.crawl.skippedIrrelevantCount} non-product page(s).`
+          `Crawled ${res.crawl.visitedCount.toLocaleString('en-IN')} page(s) for ${res.crawl.vendorStoreName}: saved ${totalSaved.toLocaleString('en-IN')} product(s), skipped ${res.crawl.skippedIrrelevantCount.toLocaleString('en-IN')} non-product page(s).`
         );
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Website crawl failed.', 'error');
@@ -446,12 +542,92 @@ export default function TechConsole({
       );
       setWorkspace(data.snapshot);
       if (selectedItem?.id === deletingItem.id) setSelectedItem(null);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(deletingItem.id);
+        return next;
+      });
       setDeletingItem(null);
+      void loadCatalogPage();
       showToast('Removed catalog record.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to delete record.', 'error');
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    if (selectedIds.size === 0) return;
+    setBulkDeleting(true);
+    try {
+      const data = await techApiFetch<{
+        deletedCount: number;
+        remainingCount: number;
+        snapshot: TechWorkspaceResponse;
+      }>('/api/tech/catalog/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: Array.from(selectedIds) }),
+      });
+      setWorkspace(data.snapshot);
+      setSelectedIds(new Set());
+      void loadCatalogPage(1);
+      showToast(`Deleted ${data.deletedCount.toLocaleString('en-IN')} selected record(s).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Bulk delete failed.', 'error');
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const handleConfirmBulkDeleteModal = async () => {
+    setBulkDeleting(true);
+    try {
+      const targetStoreId =
+        bulkDeleteStoreId || (vendorFilter !== 'all' ? vendorFilter : workspace?.vendorStores[0]?.id || '');
+
+      let payload: Record<string, unknown>;
+      if (bulkDeleteScope === 'store_scraped') {
+        if (!targetStoreId) {
+          showToast('Select a vendor store to delete scraped items from.', 'error');
+          setBulkDeleting(false);
+          return;
+        }
+        payload = { vendorStoreId: targetStoreId, onlyScraped: true };
+      } else if (bulkDeleteScope === 'store_all') {
+        if (!targetStoreId) {
+          showToast('Select a vendor store to clear.', 'error');
+          setBulkDeleting(false);
+          return;
+        }
+        payload = { vendorStoreId: targetStoreId, onlyScraped: false };
+      } else if (bulkDeleteScope === 'all_scraped') {
+        payload = { deleteAll: true, onlyScraped: true };
+      } else {
+        payload = { deleteAll: true, onlyScraped: false };
+      }
+
+      const data = await techApiFetch<{
+        deletedCount: number;
+        remainingCount: number;
+        snapshot: TechWorkspaceResponse;
+      }>('/api/tech/catalog/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setWorkspace(data.snapshot);
+      setSelectedIds(new Set());
+      setSelectedItem(null);
+      setBulkDeleteOpen(false);
+      setCatalogPage(1);
+      void loadCatalogPage(1);
+      showToast(
+        `Bulk deleted ${data.deletedCount.toLocaleString('en-IN')} item(s). ${data.remainingCount.toLocaleString('en-IN')} remaining.`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Bulk delete failed.', 'error');
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -476,6 +652,7 @@ export default function TechConsole({
       setAddPrice('');
       setAddSize('');
       await loadWorkspace();
+      void loadCatalogPage(1);
       showToast('Catalog entry saved.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not add entry.', 'error');
@@ -531,6 +708,31 @@ export default function TechConsole({
     }
   };
 
+  const triggerStreamExport = (format: 'csv' | 'jsonl' | 'json', scope: 'filtered' | 'all') => {
+    const qs = new URLSearchParams({ format });
+    if (scope === 'filtered') {
+      if (searchQuery.trim()) qs.set('search', searchQuery.trim());
+      if (vendorFilter !== 'all') qs.set('vendorStoreId', vendorFilter);
+      if (availabilityFilter !== 'all') qs.set('availability', availabilityFilter);
+      if (categoryFilter !== 'all') qs.set('category', categoryFilter);
+      if (dataOriginFilter !== 'all') qs.set('dataOrigin', dataOriginFilter);
+    }
+    // Use native same-origin download link so browser streams straight to disk without buffering in RAM
+    const a = document.createElement('a');
+    a.href = `/api/tech/catalog/export?${qs.toString()}`;
+    a.setAttribute('download', '');
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setExportMenuOpen(false);
+    const label = format === 'csv' ? 'CSV' : format === 'jsonl' ? 'JSON Lines (.jsonl)' : 'JSON';
+    showToast(
+      scope === 'all'
+        ? `Streaming full catalog export (${label})…`
+        : `Streaming matching catalog records (${label})…`
+    );
+  };
+
   const handleExportCsv = () => {
     const header = [
       'ID',
@@ -571,14 +773,15 @@ export default function TechConsole({
     const dlUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = dlUrl;
-    a.download = `ai-scape-vendor-catalog-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `ai-scape-vendor-catalog-page-${catalogPage}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(dlUrl);
+    setExportMenuOpen(false);
   };
 
   const cliSample =
     scrapeMode === 'crawl'
-      ? `npx tsx scripts/scrape-nursery.ts --crawl "${urlInput.split('\n')[0]?.trim() || 'https://example-nursery.com'}" --max-pages=${crawlMaxPages} --min-delay=${minDelayMs} --max-delay=${maxDelayMs}`
+      ? `npx tsx scripts/scrape-nursery.ts --crawl "${urlInput.split('\n')[0]?.trim() || 'https://www.urvann.com'}" ${crawlFetchAll ? '--all' : `--max-pages=${crawlMaxPages}`}${crawlStartOffset > 0 ? ` --start=${Math.max(0, Math.round(crawlStartOffset))}` : ''}${crawlSitemapOnly ? ' --sitemap-only' : ''} --min-delay=${minDelayMs} --max-delay=${maxDelayMs}`
       : `npx tsx scripts/scrape-nursery.ts "${urlInput.split('\n')[0]?.trim() || 'https://example-nursery.com/product/marigold'}" --min-delay=${minDelayMs} --max-delay=${maxDelayMs}`;
 
   const copyCli = async () => {
@@ -716,7 +919,7 @@ export default function TechConsole({
               { id: 'scrape', label: 'Scrape URLs', icon: Globe },
               {
                 id: 'catalog',
-                label: `Plant & Material DB (${workspace?.catalog.length ?? 0})`,
+                label: `Plant & Material DB (${(workspace?.stats.totalItems ?? 0).toLocaleString('en-IN')})`,
                 icon: Database,
               },
               { id: 'settings', label: 'Politeness & Proxies', icon: ShieldCheck },
@@ -807,7 +1010,8 @@ export default function TechConsole({
                         const found = workspace?.vendorStores.find((s) => s.id === nextId);
                         if (found && scrapeMode === 'crawl') {
                           setUrlInput(found.websiteUrl);
-                          setCrawlMaxPages(Math.min(10, found.maxPagesPerCrawl || 6));
+                          setCrawlMaxPages(Math.min(50000, found.maxPagesPerCrawl || 500));
+                          setCrawlFetchAll(false);
                         }
                       }}
                       className="h-9 w-full rounded-lg border border-[#D7D1C4] bg-white px-2.5 text-sm text-[#181C18] focus:border-[#1B3B2B] focus:outline-none"
@@ -815,7 +1019,7 @@ export default function TechConsole({
                       <option value="auto">Auto-create / match store by website domain</option>
                       {workspace?.vendorStores.map((st) => (
                         <option key={st.id} value={st.id}>
-                          {st.name} ({st.domain}) — {st.itemCount} items
+                          {st.name} ({st.domain}) — {st.itemCount.toLocaleString('en-IN')} items
                         </option>
                       ))}
                     </select>
@@ -823,21 +1027,83 @@ export default function TechConsole({
                   {scrapeMode === 'crawl' && (
                     <div>
                       <label className="block text-[11px] font-medium text-[#6B746C] mb-1">
-                        Max pages (1–10)
+                        Max pages (1–50,000)
                       </label>
                       <input
                         type="number"
                         min={1}
-                        max={10}
-                        value={crawlMaxPages}
-                        onChange={(e) =>
-                          setCrawlMaxPages(Math.max(1, Math.min(10, Number(e.target.value) || 1)))
-                        }
-                        className="h-9 w-full rounded-lg border border-[#D7D1C4] bg-white px-3 text-sm tabular-nums focus:border-[#1B3B2B] focus:outline-none"
+                        max={50000}
+                        disabled={crawlFetchAll}
+                        value={crawlFetchAll ? 50000 : crawlMaxPages}
+                        onChange={(e) => {
+                          setCrawlFetchAll(false);
+                          setCrawlMaxPages(Math.max(1, Math.min(50000, Number(e.target.value) || 1)));
+                        }}
+                        className="h-9 w-full rounded-lg border border-[#D7D1C4] bg-white px-3 text-sm tabular-nums disabled:bg-[#F3EFE6] disabled:text-[#6B746C] focus:border-[#1B3B2B] focus:outline-none"
                       />
                     </div>
                   )}
                 </div>
+
+                {scrapeMode === 'crawl' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[#E4DFD4] bg-white px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-[#6B746C] mr-1">Limit:</span>
+                      {[50, 250, 1000, 5000].map((preset) => {
+                        const active = !crawlFetchAll && crawlMaxPages === preset;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              setCrawlFetchAll(false);
+                              setCrawlMaxPages(preset);
+                            }}
+                            className={`h-7 rounded-md border px-2.5 text-[11px] font-medium tabular-nums cursor-pointer ${
+                              active
+                                ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
+                                : 'border-[#D7D1C4] bg-[#FAF8F4] text-[#2E352F] hover:bg-[#EFECE5]'
+                            }`}
+                          >
+                            {preset.toLocaleString('en-IN')}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCrawlFetchAll(true);
+                        }}
+                        className={`h-7 rounded-md border px-2.5 text-[11px] font-medium cursor-pointer ${
+                          crawlFetchAll
+                            ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
+                            : 'border-[#D7D1C4] bg-[#FAF8F4] text-[#2E352F] hover:bg-[#EFECE5]'
+                        }`}
+                      >
+                        All products
+                      </button>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs text-[#2E352F] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={crawlSitemapOnly}
+                        onChange={(e) => setCrawlSitemapOnly(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#1B3B2B]"
+                      />
+                      <span>Names &amp; URLs only (skip prices, features &amp; care tips)</span>
+                    </label>
+                  </div>
+                )}
+
+                {scrapeMode === 'crawl' && (
+                  <p className="text-[11px] text-[#6B746C] leading-relaxed">
+                    Full product extraction fetches prices, MRP, stock, features, descriptions, care
+                    tips (light, watering, soil mix, placement), FAQs, and product URLs in polite
+                    batches with randomized delays. For very large sites (30,000+ products), use the
+                    CLI command on the right to avoid browser timeouts—every batch saves
+                    incrementally and can be resumed with <span className="font-mono">--start</span>.
+                  </p>
+                )}
 
                 <textarea
                   value={urlInput}
@@ -851,7 +1117,7 @@ export default function TechConsole({
                   className="w-full rounded-lg border border-[#D7D1C4] bg-white px-3 py-2.5 text-sm text-[#181C18] placeholder:text-[#98A098] focus:border-[#1B3B2B] focus:outline-none font-mono"
                 />
 
-                <div className="grid grid-cols-2 gap-3 sm:max-w-sm">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:max-w-lg">
                   <div>
                     <label className="block text-[11px] font-medium text-[#6B746C] mb-1">
                       Min delay override (ms)
@@ -880,6 +1146,23 @@ export default function TechConsole({
                       className="w-full rounded-lg border border-[#D7D1C4] bg-white px-3 py-1.5 text-sm tabular-nums focus:border-[#1B3B2B] focus:outline-none"
                     />
                   </div>
+                  {scrapeMode === 'crawl' && (
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#6B746C] mb-1">
+                        Start offset (resume)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={crawlStartOffset}
+                        onChange={(e) =>
+                          setCrawlStartOffset(Math.max(0, Math.round(Number(e.target.value) || 0)))
+                        }
+                        placeholder="0"
+                        className="w-full rounded-lg border border-[#D7D1C4] bg-white px-3 py-1.5 text-sm tabular-nums focus:border-[#1B3B2B] focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
@@ -917,11 +1200,23 @@ export default function TechConsole({
                       Crawl Summary — {lastCrawl.vendorStoreName}
                     </h3>
                     <span className="text-xs text-[#6B746C] tabular-nums">
-                      {lastCrawl.visitedCount} visited · {lastCrawl.savedItems.length} saved ·{' '}
-                      {lastCrawl.skippedIrrelevantCount} irrelevant skipped ·{' '}
-                      {lastCrawl.blockedCount} robots · {lastCrawl.errorCount} errors
+                      {lastCrawl.visitedCount.toLocaleString('en-IN')} visited ·{' '}
+                      {(lastCrawl.savedCount ?? lastCrawl.savedItems.length).toLocaleString('en-IN')} saved ·{' '}
+                      {lastCrawl.skippedIrrelevantCount.toLocaleString('en-IN')} irrelevant skipped ·{' '}
+                      {lastCrawl.blockedCount.toLocaleString('en-IN')} robots ·{' '}
+                      {lastCrawl.errorCount.toLocaleString('en-IN')} errors
                     </span>
                   </div>
+                  {lastCrawl.spaDetected && (
+                    <div className="rounded-lg border border-[#E5D3AD] bg-[#FAF0DC] px-3.5 py-2.5 text-xs text-[#70490F] leading-relaxed">
+                      <strong>JavaScript-only storefront detected:</strong> Only product names,
+                      sizes, images, and URLs were imported from the public sitemap (
+                      {(lastCrawl.sitemapProductCount ?? lastCrawl.savedCount ?? lastCrawl.savedItems.length).toLocaleString('en-IN')}{' '}
+                      URLs discovered). Uncheck &ldquo;Names &amp; URLs only&rdquo; to pull full
+                      prices, features, descriptions, and care tips when supported, or import a{' '}
+                      <strong>Vendor Direct Feed</strong> in the Owner Console&apos;s Vendor Stores tab.
+                    </div>
+                  )}
                   <div className="divide-y divide-[#ECE7DC]">
                     {lastCrawl.logs.map((log) => {
                       const saved = lastCrawl.savedItems.find((i) => i.id === log.productId);
@@ -1106,35 +1401,58 @@ export default function TechConsole({
         {/* Tab 2: Plant & Material Database Table */}
         {activeTab === 'catalog' && (
           <section className="space-y-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex flex-1 flex-wrap items-center gap-2">
-                <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <div className="relative flex-1 min-w-[200px] max-w-xs">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7E877F]" />
                   <input
                     type="text"
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setCatalogPage(1);
+                    }}
                     placeholder="Search plant, botanical name, domain…"
                     className="h-9 w-full rounded-lg border border-[#D7D1C4] bg-white pl-9 pr-3 text-sm focus:border-[#1B3B2B] focus:outline-none"
                   />
                 </div>
                 <select
                   value={vendorFilter}
-                  onChange={(e) => setVendorFilter(e.target.value)}
+                  onChange={(e) => {
+                    setVendorFilter(e.target.value);
+                    setCatalogPage(1);
+                    setSelectedIds(new Set());
+                  }}
                   className="h-9 rounded-lg border border-[#D7D1C4] bg-white px-3 text-sm text-[#2E352F] focus:border-[#1B3B2B] focus:outline-none"
                 >
                   <option value="all">All vendor stores</option>
                   {workspace?.vendorStores.map((st) => (
                     <option key={st.id} value={st.id}>
-                      {st.name} ({st.itemCount})
+                      {st.name} ({st.itemCount.toLocaleString('en-IN')})
                     </option>
                   ))}
                 </select>
                 <select
+                  value={dataOriginFilter}
+                  onChange={(e) => {
+                    setDataOriginFilter(
+                      e.target.value as 'all' | 'scraped' | 'vendor_direct' | 'manual'
+                    );
+                    setCatalogPage(1);
+                  }}
+                  className="h-9 rounded-lg border border-[#D7D1C4] bg-white px-3 text-sm text-[#2E352F] focus:border-[#1B3B2B] focus:outline-none"
+                >
+                  <option value="all">All origins</option>
+                  <option value="scraped">Scraped</option>
+                  <option value="vendor_direct">Vendor Direct</option>
+                  <option value="manual">Manual</option>
+                </select>
+                <select
                   value={availabilityFilter}
-                  onChange={(e) =>
-                    setAvailabilityFilter(e.target.value as CatalogAvailabilityStatus | 'all')
-                  }
+                  onChange={(e) => {
+                    setAvailabilityFilter(e.target.value as CatalogAvailabilityStatus | 'all');
+                    setCatalogPage(1);
+                  }}
                   className="h-9 rounded-lg border border-[#D7D1C4] bg-white px-3 text-sm text-[#2E352F] focus:border-[#1B3B2B] focus:outline-none"
                 >
                   <option value="all">All availability</option>
@@ -1146,7 +1464,10 @@ export default function TechConsole({
                 </select>
                 <select
                   value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  onChange={(e) => {
+                    setCategoryFilter(e.target.value);
+                    setCatalogPage(1);
+                  }}
                   className="h-9 rounded-lg border border-[#D7D1C4] bg-white px-3 text-sm text-[#2E352F] focus:border-[#1B3B2B] focus:outline-none"
                 >
                   <option value="all">All categories</option>
@@ -1158,16 +1479,105 @@ export default function TechConsole({
                 </select>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={handleExportCsv}
-                  disabled={filteredCatalog.length === 0}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D7D1C4] bg-white px-3 text-xs font-medium text-[#2E352F] hover:bg-[#F3EFE6] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  onClick={() => {
+                    setBulkDeleteStoreId(
+                      vendorFilter !== 'all' ? vendorFilter : workspace?.vendorStores[0]?.id || ''
+                    );
+                    setBulkDeleteScope('store_scraped');
+                    setBulkDeleteOpen(true);
+                  }}
+                  disabled={(workspace?.stats.totalItems ?? 0) === 0}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#E6B8AC] bg-[#FCEAE6] px-3 text-xs font-medium text-[#963B25] hover:bg-[#F7DCD5] disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Export CSV</span>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Bulk Delete</span>
                 </button>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setExportMenuOpen((prev) => !prev)}
+                    disabled={(workspace?.stats.totalItems ?? 0) === 0}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D7D1C4] bg-white px-3 text-xs font-medium text-[#2E352F] hover:bg-[#F3EFE6] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export All</span>
+                    <ChevronDown className="h-3.5 w-3.5 text-[#6B746C]" />
+                  </button>
+                  {exportMenuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-20"
+                        onClick={() => setExportMenuOpen(false)}
+                      />
+                      <div className="absolute right-0 z-30 mt-1.5 w-64 rounded-xl border border-[#E4DFD4] bg-[#FAF8F4] p-1.5 shadow-lg text-xs">
+                        <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#6B746C]">
+                          Stream full filtered ({pagedTotal.toLocaleString('en-IN')})
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => triggerStreamExport('csv', 'filtered')}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[#181C18] hover:bg-[#EFECE5] cursor-pointer"
+                        >
+                          <span className="font-medium">CSV spreadsheet (.csv)</span>
+                          <span className="text-[10px] text-[#6B746C]">Excel</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => triggerStreamExport('jsonl', 'filtered')}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[#181C18] hover:bg-[#EFECE5] cursor-pointer"
+                        >
+                          <span className="font-medium">JSON Lines (.jsonl)</span>
+                          <span className="text-[10px] text-[#1B3B2B]">Low RAM</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => triggerStreamExport('json', 'filtered')}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[#181C18] hover:bg-[#EFECE5] cursor-pointer"
+                        >
+                          <span className="font-medium">JSON array (.json)</span>
+                          <span className="text-[10px] text-[#6B746C]">API</span>
+                        </button>
+
+                        {pagedTotal < (workspace?.stats.totalItems ?? 0) && (
+                          <>
+                            <div className="my-1 border-t border-[#E4DFD4]" />
+                            <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#6B746C]">
+                              Entire catalog ({(workspace?.stats.totalItems ?? 0).toLocaleString('en-IN')})
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => triggerStreamExport('csv', 'all')}
+                              className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[#181C18] hover:bg-[#EFECE5] cursor-pointer"
+                            >
+                              <span className="font-medium">All records (.csv)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => triggerStreamExport('jsonl', 'all')}
+                              className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[#181C18] hover:bg-[#EFECE5] cursor-pointer"
+                            >
+                              <span className="font-medium">All records (.jsonl)</span>
+                            </button>
+                          </>
+                        )}
+
+                        <div className="my-1 border-t border-[#E4DFD4]" />
+                        <button
+                          type="button"
+                          onClick={handleExportCsv}
+                          disabled={filteredCatalog.length === 0}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[#5A635B] hover:bg-[#EFECE5] disabled:opacity-40 cursor-pointer"
+                        >
+                          <span>Current page only (.csv)</span>
+                          <span className="text-[10px] tabular-nums">{filteredCatalog.length} rows</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => setAddModalOpen(true)}
@@ -1179,12 +1589,51 @@ export default function TechConsole({
               </div>
             </div>
 
+            {selectedIds.size > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E6B8AC] bg-[#FCEAE6] px-4 py-2.5 text-xs">
+                <span className="font-medium text-[#8C3B28] tabular-nums">
+                  {selectedIds.size.toLocaleString('en-IN')} row(s) selected
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    className="h-8 rounded-md border border-[#E0CFC6] bg-white px-2.5 font-medium text-[#434B44] hover:bg-[#FAF8F4] cursor-pointer"
+                  >
+                    Clear selection
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkDeleting}
+                    onClick={() => void handleBulkDeleteSelected()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#963B25] px-3 font-medium text-white hover:bg-[#7A2F1D] disabled:opacity-60 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>
+                      {bulkDeleting
+                        ? 'Deleting…'
+                        : `Delete Selected (${selectedIds.size.toLocaleString('en-IN')})`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="overflow-hidden rounded-xl border border-[#E4DFD4] bg-[#FAF8F4]">
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[780px] text-left text-sm">
+                <table className="w-full min-w-[820px] text-left text-sm">
                   <thead className="border-b border-[#E4DFD4] bg-[#F2EEE4] text-[11px] uppercase tracking-wider text-[#5A635B]">
                     <tr>
-                      <th className="px-4 py-3 font-semibold">Product</th>
+                      <th className="w-10 px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label="Select current page"
+                          checked={allPageSelected}
+                          onChange={toggleSelectPage}
+                          className="h-4 w-4 accent-[#1B3B2B] cursor-pointer"
+                        />
+                      </th>
+                      <th className="px-3 py-3 font-semibold">Product</th>
                       <th className="px-3 py-3 font-semibold">Category</th>
                       <th className="px-3 py-3 font-semibold text-right">Price</th>
                       <th className="px-3 py-3 font-semibold">Availability</th>
@@ -1195,9 +1644,15 @@ export default function TechConsole({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#ECE7DC]">
-                    {filteredCatalog.length === 0 ? (
+                    {catalogLoading ? (
                       <tr>
-                        <td colSpan={8} className="px-4 py-10 text-center text-sm text-[#6B746C]">
+                        <td colSpan={9} className="px-4 py-10 text-center text-sm text-[#6B746C]">
+                          Loading catalog records…
+                        </td>
+                      </tr>
+                    ) : filteredCatalog.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-10 text-center text-sm text-[#6B746C]">
                           No plants or materials match your filter.
                         </td>
                       </tr>
@@ -1205,9 +1660,24 @@ export default function TechConsole({
                       filteredCatalog.map((item) => {
                         const safeSrc = isSafeHttpUrl(item.sourceUrl);
                         const safeImg = isSafeHttpUrl(item.imageUrl);
+                        const checked = selectedIds.has(item.id);
                         return (
-                          <tr key={item.id} className="hover:bg-[#F5F1E8]/70 transition-colors">
-                            <td className="px-4 py-3 max-w-[300px]">
+                          <tr
+                            key={item.id}
+                            className={`transition-colors ${
+                              checked ? 'bg-[#F4EAE4]/60' : 'hover:bg-[#F5F1E8]/70'
+                            }`}
+                          >
+                            <td className="w-10 px-3 py-3 text-center">
+                              <input
+                                type="checkbox"
+                                aria-label={`Select ${item.productName}`}
+                                checked={checked}
+                                onChange={() => toggleSelectRow(item.id)}
+                                className="h-4 w-4 accent-[#1B3B2B] cursor-pointer"
+                              />
+                            </td>
+                            <td className="px-3 py-3 max-w-[300px]">
                               <button
                                 type="button"
                                 onClick={() => setSelectedItem(item)}
@@ -1322,6 +1792,56 @@ export default function TechConsole({
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Pagination Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E4DFD4] bg-[#F2EEE4]/60 px-4 py-2.5 text-xs text-[#5A635B]">
+                <div className="flex items-center gap-3 tabular-nums">
+                  <span>
+                    Showing{' '}
+                    <strong className="text-[#181C18]">
+                      {pagedTotal === 0 ? 0 : (catalogPage - 1) * catalogPageSize + 1}–
+                      {Math.min(catalogPage * catalogPageSize, pagedTotal)}
+                    </strong>{' '}
+                    of <strong className="text-[#181C18]">{pagedTotal.toLocaleString('en-IN')}</strong>{' '}
+                    matching records
+                  </span>
+                  <select
+                    aria-label="Rows per page"
+                    value={catalogPageSize}
+                    onChange={(e) => {
+                      setCatalogPageSize(Number(e.target.value) as 50 | 100);
+                      setCatalogPage(1);
+                    }}
+                    className="h-7 rounded-md border border-[#D7D1C4] bg-white px-2 text-xs text-[#2E352F]"
+                  >
+                    <option value={50}>50 / page</option>
+                    <option value={100}>100 / page</option>
+                  </select>
+                </div>
+                <div className="flex items-center gap-1.5 tabular-nums">
+                  <button
+                    type="button"
+                    disabled={catalogPage <= 1 || catalogLoading}
+                    onClick={() => setCatalogPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex h-8 items-center gap-1 rounded-md border border-[#D7D1C4] bg-white px-2.5 font-medium text-[#2E352F] hover:bg-[#FAF8F4] disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Prev
+                  </button>
+                  <span className="px-2">
+                    Page {catalogPage} of {pagedTotalPages.toLocaleString('en-IN')}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={catalogPage >= pagedTotalPages || catalogLoading}
+                    onClick={() => setCatalogPage((p) => Math.min(pagedTotalPages, p + 1))}
+                    className="inline-flex h-8 items-center gap-1 rounded-md border border-[#D7D1C4] bg-white px-2.5 font-medium text-[#2E352F] hover:bg-[#FAF8F4] disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -2061,6 +2581,122 @@ export default function TechConsole({
                 className="h-9 rounded-lg bg-[#963B25] px-4 text-xs font-medium text-white hover:bg-[#7A2F1D] disabled:opacity-60 cursor-pointer"
               >
                 {savingEdit ? 'Removing…' : 'Remove'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Bulk Delete Modal */}
+      {bulkDeleteOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setBulkDeleteOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-xl border border-[#E4DFD4] bg-[#FAF8F4] p-5 shadow-xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#181C18]">
+                  Bulk delete catalog items
+                </h3>
+                <p className="mt-1 text-xs text-[#6B746C]">
+                  Choose which records to permanently remove from the catalog database.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkDeleteOpen(false)}
+                className="p-1 text-[#6B746C] hover:text-[#181C18] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              {(
+                [
+                  {
+                    id: 'store_scraped',
+                    title: 'Scraped items from one vendor store',
+                    desc: 'Keeps Vendor Direct and Manual records for that store.',
+                  },
+                  {
+                    id: 'store_all',
+                    title: 'All items from one vendor store',
+                    desc: 'Clears every product saved under the selected vendor store.',
+                  },
+                  {
+                    id: 'all_scraped',
+                    title: 'All scraped items across every store',
+                    desc: 'Removes all scraped records while keeping Vendor Direct and Manual entries.',
+                  },
+                  {
+                    id: 'all_items',
+                    title: 'All catalog items',
+                    desc: 'Permanently empties the entire plant and material catalog.',
+                  },
+                ] as const
+              ).map((opt) => (
+                <label
+                  key={opt.id}
+                  className={`flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer ${
+                    bulkDeleteScope === opt.id
+                      ? 'border-[#C25E3A] bg-[#FCEAE6]/60'
+                      : 'border-[#E4DFD4] bg-white'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="bulkDeleteScope"
+                    checked={bulkDeleteScope === opt.id}
+                    onChange={() => setBulkDeleteScope(opt.id)}
+                    className="mt-0.5 accent-[#963B25]"
+                  />
+                  <span>
+                    <span className="block font-medium text-[#181C18]">{opt.title}</span>
+                    <span className="block text-[11px] text-[#6B746C]">{opt.desc}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            {(bulkDeleteScope === 'store_scraped' || bulkDeleteScope === 'store_all') && (
+              <div>
+                <label className="block text-xs font-medium text-[#434B44] mb-1">
+                  Target vendor store
+                </label>
+                <select
+                  value={bulkDeleteStoreId}
+                  onChange={(e) => setBulkDeleteStoreId(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-[#D7D1C4] bg-white px-2.5 text-sm"
+                >
+                  {workspace?.vendorStores.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name} ({st.itemCount.toLocaleString('en-IN')} total ·{' '}
+                      {st.scrapedCount.toLocaleString('en-IN')} scraped)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setBulkDeleteOpen(false)}
+                className="h-9 rounded-lg border border-[#D7D1C4] bg-white px-3.5 text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => void handleConfirmBulkDeleteModal()}
+                className="h-9 rounded-lg bg-[#963B25] px-4 text-xs font-medium text-white hover:bg-[#7A2F1D] disabled:opacity-60 cursor-pointer"
+              >
+                {bulkDeleting ? 'Deleting…' : 'Delete Permanently'}
               </button>
             </div>
           </div>

@@ -17,6 +17,10 @@ export async function POST(req: Request) {
     seedUrl?: unknown;
     vendorStoreId?: unknown;
     maxPages?: unknown;
+    fetchAll?: unknown;
+    sitemapOnly?: unknown;
+    startOffset?: unknown;
+    batchSize?: unknown;
     minDelayMs?: unknown;
     maxDelayMs?: unknown;
   };
@@ -39,10 +43,24 @@ export async function POST(req: Request) {
     );
   }
 
-  const maxPages =
-    typeof body.maxPages === 'number' && Number.isFinite(body.maxPages)
-      ? Math.max(1, Math.min(10, Math.round(body.maxPages)))
-      : Math.min(10, linkedStore?.maxPagesPerCrawl ?? 6);
+  const fetchAll = body.fetchAll === true;
+  const sitemapOnly = body.sitemapOnly === true;
+  const cap = fetchAll || sitemapOnly ? 50000 : 500;
+  const maxPages = fetchAll
+    ? 50000
+    : typeof body.maxPages === 'number' && Number.isFinite(body.maxPages)
+    ? Math.max(1, Math.min(cap, Math.round(body.maxPages)))
+    : Math.min(cap, linkedStore?.maxPagesPerCrawl ?? 500);
+
+  const startOffset =
+    typeof body.startOffset === 'number' && Number.isFinite(body.startOffset)
+      ? Math.max(0, Math.round(body.startOffset))
+      : 0;
+
+  const batchSize =
+    typeof body.batchSize === 'number' && Number.isFinite(body.batchSize)
+      ? Math.max(1, Math.min(50, Math.round(body.batchSize)))
+      : 50;
 
   const overrideMinDelayMs =
     typeof body.minDelayMs === 'number' && Number.isFinite(body.minDelayMs)
@@ -59,6 +77,10 @@ export async function POST(req: Request) {
       seedUrl,
       vendorStoreId,
       maxPages,
+      fetchAll,
+      sitemapOnly,
+      startOffset,
+      batchSize,
       overrideMinDelayMs,
       overrideMaxDelayMs,
     });
