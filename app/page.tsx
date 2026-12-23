@@ -46,6 +46,12 @@ import {
   type StudioPanelTab,
 } from '@/components/StudioWorkspacePanel';
 import {
+  buildEnvironmentPromptSummary,
+  DEFAULT_ENVIRONMENT_CONDITIONS,
+  EnvironmentConditionsSelector,
+  EnvironmentConditionsStrip,
+} from '@/components/EnvironmentPlantMatcher';
+import {
   deleteSavedDesignFromDb,
   deleteSelectedDesignFromDb,
   deleteUploadedPhotoFromDb,
@@ -74,6 +80,7 @@ import type {
   DesignPlanArtifact,
   DevTestAccountPreview,
   DispatchedWorkOrder,
+  EnvironmentConditions,
   LandscapeOptionItem,
   LandscapeOptionsArtifact,
   PersistedGeneratedView,
@@ -246,7 +253,20 @@ export default function AiScapePage() {
     lng: number;
   } | null>(null);
   const [activeLightCondition, setActiveLightCondition] = useState('medium indirect light');
+  const [environmentConditions, setEnvironmentConditions] = useState<EnvironmentConditions>(
+    DEFAULT_ENVIRONMENT_CONDITIONS
+  );
   const [locatingGps, setLocatingGps] = useState(false);
+
+  const handleUpdateEnvironmentConditions = useCallback((next: EnvironmentConditions) => {
+    setEnvironmentConditions(next);
+    setActiveLightCondition(next.lightCondition);
+  }, []);
+
+  const handleLightConditionChange = useCallback((light: string) => {
+    setActiveLightCondition(light);
+    setEnvironmentConditions((prev) => ({ ...prev, lightCondition: light }));
+  }, []);
 
   // Studio UI states
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
@@ -934,6 +954,7 @@ export default function AiScapePage() {
             activeImageDataUrl: imageForTurn || undefined,
             activeCity,
             activeLightCondition,
+            environmentConditions,
           }),
         });
 
@@ -1083,6 +1104,7 @@ export default function AiScapePage() {
       messages,
       activeCity,
       activeLightCondition,
+      environmentConditions,
       designPasses,
       selectedSampleId,
       visitorId,
@@ -2334,6 +2356,29 @@ export default function AiScapePage() {
                       </div>
                     </div>
                   )}
+
+                  {/* Environmental Conditions Selector (Icons + Text — plants shown after designs generate) */}
+                  <EnvironmentConditionsSelector
+                    conditions={environmentConditions}
+                    onChange={handleUpdateEnvironmentConditions}
+                    city={activeCity}
+                    hasActivePhoto={Boolean(activeImageDataUrl)}
+                    isSending={isSending}
+                    onGenerateWithConditions={() => {
+                      const envSummary = buildEnvironmentPromptSummary(
+                        environmentConditions
+                      );
+                      const baseRequest = inputValue.trim();
+                      const prompt = activeImageDataUrl
+                        ? baseRequest
+                          ? `${baseRequest} (${envSummary} in ${activeCity})`
+                          : `Show me 9 distinct pictorial landscaping layout options for this space in ${activeCity} suited for ${envSummary}, with plants, pots, decor materials, and itemized scaping costs.`
+                        : baseRequest
+                          ? `${baseRequest} (${envSummary} in ${activeCity})`
+                          : `Create a balcony garden design plan for ${activeCity} suited for ${envSummary}, recommending the best matching plants, pots, soil care materials, and itemized costs.`;
+                      void sendMessage(prompt, activeImageDataUrl || undefined);
+                    }}
+                  />
                 </div>
               ) : (
                 /* Active Conversational Stream with Dynamic Artifact Cards */
@@ -2406,6 +2451,8 @@ export default function AiScapePage() {
                                   <LandscapeOptionsGallery
                                     key={artifact.id}
                                     artifact={artifact}
+                                    environmentConditions={environmentConditions}
+                                    onEnvironmentChange={handleUpdateEnvironmentConditions}
                                     onSelectAndFinalize={(option, city) =>
                                       setFinalizingTarget({ option, city })
                                     }
@@ -2416,6 +2463,16 @@ export default function AiScapePage() {
                                     onInspectOptionBeforeAfter={(ba) => {
                                       setInspectedBeforeAfter(ba);
                                       setInspectorTab('studio');
+                                    }}
+                                    onRedesignWithPlants={(plantNames, conds) => {
+                                      const envSummary = buildEnvironmentPromptSummary(
+                                        conds,
+                                        plantNames
+                                      );
+                                      void sendMessage(
+                                        `Generate updated pictorial landscaping layout options for this space in ${artifact.city || activeCity} using ${envSummary}, with matching pots, care materials, and itemized scaping costs.`,
+                                        activeImageDataUrl || undefined
+                                      );
                                     }}
                                     onRequestModify={(opt) => {
                                       const pKey =
@@ -2683,10 +2740,12 @@ export default function AiScapePage() {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B746C]">
-                <span className="inline-flex items-center gap-1">
-                  <MapPin className="h-3 w-3 text-[#C25E3A]" />
-                  {activeCity} · {activeLightCondition}
-                </span>
+                <EnvironmentConditionsStrip
+                  city={activeCity}
+                  lightCondition={activeLightCondition}
+                  conditions={environmentConditions}
+                  className="text-[11px]"
+                />
                 <span>
                   Press &amp; hold <strong className="text-[#C25E3A]">Hold to Speak</strong> in any local language, then tap send
                 </span>
@@ -2705,6 +2764,7 @@ export default function AiScapePage() {
             activeCity={activeCity}
             activeCoordinates={activeCoordinates}
             activeLightCondition={activeLightCondition}
+            environmentConditions={environmentConditions}
             locatingGps={locatingGps}
             inspectedBeforeAfter={inspectedBeforeAfter}
             latestDesignPlan={latestDesignPlan}
@@ -2723,7 +2783,8 @@ export default function AiScapePage() {
                 setActiveCoordinates(coords);
               }
             }}
-            onLightChange={setActiveLightCondition}
+            onLightChange={handleLightConditionChange}
+            onEnvironmentChange={handleUpdateEnvironmentConditions}
             onDetectGps={handleDetectGps}
             onClearImage={() => {
               setActiveImageDataUrl(null);
@@ -2770,6 +2831,7 @@ export default function AiScapePage() {
               activeCity={activeCity}
               activeCoordinates={activeCoordinates}
               activeLightCondition={activeLightCondition}
+              environmentConditions={environmentConditions}
               locatingGps={locatingGps}
               inspectedBeforeAfter={inspectedBeforeAfter}
               latestDesignPlan={latestDesignPlan}
@@ -2788,7 +2850,8 @@ export default function AiScapePage() {
                   setActiveCoordinates(coords);
                 }
               }}
-              onLightChange={setActiveLightCondition}
+              onLightChange={handleLightConditionChange}
+              onEnvironmentChange={handleUpdateEnvironmentConditions}
               onDetectGps={handleDetectGps}
               onClearImage={() => {
                 setActiveImageDataUrl(null);

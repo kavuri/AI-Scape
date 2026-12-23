@@ -27,6 +27,7 @@ import {
   catalogApiFetch,
   FirestoreAuthBanner,
   streamAuthenticatedExport,
+  streamPlantSpeciesSqlDownload,
   useCatalogAuth,
 } from '@/lib/catalogAuthClient';
 
@@ -67,6 +68,7 @@ export default function OwnerVendorStoresView({
   const [busyStoreId, setBusyStoreId] = useState<string | null>(null);
   const [quotaUpgradeUrl, setQuotaUpgradeUrl] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
+  const [downloadingSql, setDownloadingSql] = useState(false);
 
   // Add Store modal
   const [addOpen, setAddOpen] = useState(false);
@@ -167,6 +169,19 @@ export default function OwnerVendorStoresView({
       });
     } catch (err) {
       handleApiError(err, 'Export failed.');
+    }
+  }
+
+  async function handleDownloadPlantSpeciesSql() {
+    setDownloadingSql(true);
+    onToast('Downloading Plant Species & Vendor SQL file…');
+    try {
+      await streamPlantSpeciesSqlDownload();
+      onToast('Downloaded ai-scape-plant-species-schema-and-seed.sql');
+    } catch (err) {
+      handleApiError(err, 'SQL download failed.');
+    } finally {
+      setDownloadingSql(false);
     }
   }
 
@@ -368,7 +383,16 @@ export default function OwnerVendorStoresView({
             Data starts as politely scraped catalogs and can switch seamlessly to direct vendor feeds.
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleDownloadPlantSpeciesSql()}
+            disabled={downloadingSql}
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#1B3B2B]/25 bg-[#F2F7F4] px-3 text-xs font-medium text-[#1B3B2B] hover:bg-[#E5F0EA] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+          >
+            <Download className={`h-3.5 w-3.5 ${downloadingSql ? 'animate-pulse' : ''}`} />
+            {downloadingSql ? 'Downloading SQL…' : 'Plant Species SQL'}
+          </button>
           <button
             type="button"
             onClick={() => void loadWorkspace()}

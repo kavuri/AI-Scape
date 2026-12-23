@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
+import { EnvironmentConditionsStrip } from '@/components/EnvironmentPlantMatcher';
 import type { DesignPlanArtifact, PlantRecommendation } from '@/lib/types';
 
 interface CostBreakdownTableProps {
@@ -113,6 +114,13 @@ export function CostBreakdownTable({
               {artifact.climateNote}
             </p>
           )}
+          <div className="pt-1">
+            <EnvironmentConditionsStrip
+              city={artifact.city}
+              lightCondition={artifact.lightCondition}
+              conditions={artifact.environmentConditions}
+            />
+          </div>
         </div>
 
         <div className="sm:text-right shrink-0">

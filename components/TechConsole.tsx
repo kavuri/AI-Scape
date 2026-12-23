@@ -41,6 +41,7 @@ import {
   catalogApiFetch,
   FirestoreAuthBanner,
   streamAuthenticatedExport,
+  streamPlantSpeciesSqlDownload,
   useCatalogAuth,
 } from '@/lib/catalogAuthClient';
 
@@ -778,6 +779,21 @@ export default function TechConsole({
     } catch (err) {
       captureQuotaError(err);
       showToast(err instanceof Error ? err.message : 'Export failed.', 'error');
+    }
+  };
+
+  const [downloadingSql, setDownloadingSql] = useState(false);
+
+  const handleDownloadPlantSpeciesSql = async () => {
+    setDownloadingSql(true);
+    showToast('Downloading Plant Species & Vendor SQL file…');
+    try {
+      await streamPlantSpeciesSqlDownload();
+      showToast('Downloaded ai-scape-plant-species-schema-and-seed.sql');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'SQL download failed.', 'error');
+    } finally {
+      setDownloadingSql(false);
     }
   };
 
@@ -1575,6 +1591,15 @@ export default function TechConsole({
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Bulk Delete</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadPlantSpeciesSql()}
+                  disabled={downloadingSql}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#1B3B2B]/25 bg-[#F2F7F4] px-3 text-xs font-medium text-[#1B3B2B] hover:bg-[#E5F0EA] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className={`h-3.5 w-3.5 ${downloadingSql ? 'animate-pulse' : ''}`} />
+                  <span>{downloadingSql ? 'Downloading SQL…' : 'Plant Species SQL'}</span>
                 </button>
                 <div className="relative">
                   <button

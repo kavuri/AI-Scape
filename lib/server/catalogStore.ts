@@ -14,6 +14,7 @@ import type {
   VendorStoreWithStats,
 } from '@/lib/types';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { syncVendorItemsToSql } from '@/src/db/plantSpeciesService.ts';
 
 const PROJECT_ID = firebaseConfig.projectId;
 const DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
@@ -1381,6 +1382,23 @@ export async function bulkUpsertCatalogItems(
 
   await commitWrites(idToken, writes);
 
+  // Sync vendor records to PostgreSQL (linking plants to plant_species for AVG vendor pricing)
+  const syncPromise = syncVendorItemsToSql(
+    {
+      id: store.id,
+      name: store.name,
+      domain: store.domain,
+      websiteUrl: store.websiteUrl,
+      dataSourceType: store.dataSourceType,
+    },
+    prepared.map((p) => p.item)
+  );
+  if (prepared.length <= 50) {
+    await syncPromise;
+  } else {
+    void syncPromise;
+  }
+
   return {
     savedCount: entries.length,
     sampleItems: prepared.slice(0, 25).map((p) => p.item),
@@ -1489,11 +1507,27 @@ export async function updateCatalogItemFields(
     ]);
   }
 
-  return {
+  const updatedItem: ScrapedPlantCatalogItem = {
     ...located.item,
     ...(updateFields as Partial<ScrapedPlantCatalogItem>),
     updatedAt: new Date().toISOString(),
   };
+
+  const parentStore = await getVendorStoreById(idToken, located.storeId);
+  if (parentStore) {
+    await syncVendorItemsToSql(
+      {
+        id: parentStore.id,
+        name: parentStore.name,
+        domain: parentStore.domain,
+        websiteUrl: parentStore.websiteUrl,
+        dataSourceType: parentStore.dataSourceType,
+      },
+      [updatedItem]
+    );
+  }
+
+  return updatedItem;
 }
 
 export async function deleteCatalogItem(

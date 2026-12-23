@@ -18,13 +18,19 @@ import {
   ClipboardCheck,
   CloudMoon,
   CloudSun,
+  Droplet,
+  Droplets,
   ExternalLink,
   Loader2,
   LocateFixed,
   MapPin,
+  PawPrint,
   Sparkles,
+  Sprout,
   Sun,
+  Sunrise,
   Trash2,
+  Waves,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -39,6 +45,7 @@ import type {
   BeforeAfterArtifact,
   DesignPlanArtifact,
   DispatchedWorkOrder,
+  EnvironmentConditions,
   PersistedGeneratedView,
   PersistedGenerationRecord,
   PersistedSelectedDesign,
@@ -80,6 +87,7 @@ interface StudioWorkspacePanelProps {
   activeCity: string;
   activeCoordinates?: { lat: number; lng: number } | null;
   activeLightCondition: string;
+  environmentConditions?: EnvironmentConditions;
   locatingGps: boolean;
   inspectedBeforeAfter: BeforeAfterArtifact | null;
   latestDesignPlan: DesignPlanArtifact | null;
@@ -94,6 +102,7 @@ interface StudioWorkspacePanelProps {
   onSelectSample: (sample: SampleSpaceOption) => void;
   onCityChange: (city: string, coords?: { lat: number; lng: number } | null) => void;
   onLightChange: (light: string) => void;
+  onEnvironmentChange?: (next: EnvironmentConditions) => void;
   onDetectGps: () => void;
   onClearImage: () => void;
   isCurrentDesignSaved?: boolean;
@@ -114,8 +123,9 @@ interface StudioWorkspacePanelProps {
 
 const LIGHT_OPTIONS = [
   { value: 'low-light', label: 'Low Light', Icon: CloudMoon },
-  { value: 'medium indirect light', label: 'Medium', Icon: CloudSun },
-  { value: 'outdoor full sun', label: 'Outdoor Sun', Icon: Sun },
+  { value: 'medium indirect light', label: 'Indirect', Icon: CloudSun },
+  { value: 'morning sun', label: 'Morning', Icon: Sunrise },
+  { value: 'outdoor full sun', label: 'Full Sun', Icon: Sun },
 ];
 
 function createSessionToken(): string {
@@ -725,6 +735,7 @@ export function StudioWorkspacePanel({
   activeCity,
   activeCoordinates = null,
   activeLightCondition,
+  environmentConditions,
   locatingGps,
   inspectedBeforeAfter,
   latestDesignPlan,
@@ -739,6 +750,7 @@ export function StudioWorkspacePanel({
   onSelectSample,
   onCityChange,
   onLightChange,
+  onEnvironmentChange,
   onDetectGps,
   onClearImage,
   isCurrentDesignSaved = false,
@@ -947,12 +959,12 @@ export function StudioWorkspacePanel({
                 onDetectGps={onDetectGps}
               />
 
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
                   <Sun className="h-3.5 w-3.5 text-[#C25E3A]" />
                   Light Condition
                 </span>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
                   {LIGHT_OPTIONS.map((opt) => {
                     const active = activeLightCondition === opt.value;
                     const Icon = opt.Icon;
@@ -961,14 +973,14 @@ export function StudioWorkspacePanel({
                         key={opt.value}
                         type="button"
                         onClick={() => onLightChange(opt.value)}
-                        className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors cursor-pointer ${
                           active
                             ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
                             : 'border-[#E4DFD4] bg-[#FAF8F4] text-[#434B44] hover:border-[#C7C0B2]'
                         }`}
                       >
                         <Icon
-                          className={`h-4 w-4 ${
+                          className={`h-3.5 w-3.5 shrink-0 ${
                             active ? 'text-[#FAF8F4]' : 'text-[#C25E3A]'
                           }`}
                         />
@@ -978,6 +990,106 @@ export function StudioWorkspacePanel({
                   })}
                 </div>
               </div>
+
+              {environmentConditions && onEnvironmentChange && (
+                <div className="space-y-2.5 border-t border-[#EFECE4] pt-3">
+                  <div className="space-y-1.5">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
+                      <Droplets className="h-3.5 w-3.5 text-[#256D85]" />
+                      Watering
+                    </span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { value: 'low', label: 'Low', Icon: Droplet },
+                          { value: 'moderate', label: 'Medium', Icon: Droplets },
+                          { value: 'high', label: 'High', Icon: Waves },
+                        ] as const
+                      ).map((w) => {
+                        const active = environmentConditions.waterFrequency === w.value;
+                        const WIcon = w.Icon;
+                        return (
+                          <button
+                            key={w.value}
+                            type="button"
+                            onClick={() =>
+                              onEnvironmentChange({
+                                ...environmentConditions,
+                                waterFrequency: active ? 'any' : w.value,
+                              })
+                            }
+                            className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
+                                : 'border-[#E4DFD4] bg-[#FAF8F4] text-[#434B44] hover:border-[#C7C0B2]'
+                            }`}
+                          >
+                            <WIcon
+                              className={`h-3 w-3 shrink-0 ${
+                                active ? 'text-white' : 'text-[#256D85]'
+                              }`}
+                            />
+                            <span>{w.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onEnvironmentChange({
+                          ...environmentConditions,
+                          difficulty:
+                            environmentConditions.difficulty === 'beginner'
+                              ? 'any'
+                              : 'beginner',
+                        })
+                      }
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        environmentConditions.difficulty === 'beginner'
+                          ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
+                          : 'border-[#E4DFD4] bg-[#FAF8F4] text-[#434B44] hover:border-[#C7C0B2]'
+                      }`}
+                    >
+                      <Sprout
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          environmentConditions.difficulty === 'beginner'
+                            ? 'text-white'
+                            : 'text-[#1B3B2B]'
+                        }`}
+                      />
+                      <span>Easy Care</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onEnvironmentChange({
+                          ...environmentConditions,
+                          petSafeOnly: !environmentConditions.petSafeOnly,
+                        })
+                      }
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        environmentConditions.petSafeOnly
+                          ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
+                          : 'border-[#E4DFD4] bg-[#FAF8F4] text-[#434B44] hover:border-[#C7C0B2]'
+                      }`}
+                    >
+                      <PawPrint
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          environmentConditions.petSafeOnly
+                            ? 'text-white'
+                            : 'text-[#C25E3A]'
+                        }`}
+                      />
+                      <span>Pet Safe</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </section>
 
             {/* Pinned Before/After Preview */}

@@ -3,12 +3,80 @@ import type {
   BeforeAfterArtifact,
   CostLineItem,
   DesignPlanArtifact,
+  EnvironmentConditions,
   LandscapeOptionItem,
   LandscapeOptionsArtifact,
   NurseryPlace,
   PlantRecommendation,
 } from '@/lib/types';
 import type { RawGooglePlace } from '@/lib/places';
+import {
+  findCandidatePlantSpecies,
+  getAllSpeciesPricingMap,
+  resolveDesignPlantToSpecies,
+  type SpeciesWithVendorPricing,
+} from '@/src/db/plantSpeciesService.ts';
+
+function formatSpeciesCatalogForPrompt(candidates: SpeciesWithVendorPricing[]): string {
+  if (candidates.length === 0) return '';
+  const lines = candidates.map((sp) => {
+    const aliases = sp.aliases.slice(0, 3).join(', ');
+    const priceInfo =
+      sp.avgVendorPrice !== null && sp.avgVendorPrice > 0
+        ? `avg_vendor_price=₹${Math.round(sp.avgVendorPrice)} (across ${sp.pricedListingCount} priced / ${sp.vendorListingCount} total vendor listings)`
+        : `vendor_listings=${sp.vendorListingCount} (price pending)`;
+    const petLabel =
+      sp.petSafe === true ? 'pet_safe=true' : sp.petSafe === false ? 'pet_safe=false' : 'pet_safe=unknown';
+    const light = sp.lightNeeds.join(',');
+    const avoid = sp.avoidConditions.length > 0 ? ` avoid=[${sp.avoidConditions.join(',')}]` : '';
+    const zones = sp.careGuide?.placementZones?.length
+      ? ` zones=[${sp.careGuide.placementZones.join(',')}]`
+      : '';
+    const care = sp.careGuide?.indianClimateNotes
+      ? ` care="${sp.careGuide.indianClimateNotes}"`
+      : '';
+    return `- species_id="${sp.speciesId}" | name="${sp.commonName}"${aliases ? ` (aliases: ${aliases})` : ''} | light=[${light}]${avoid}${zones} | water=${sp.waterFrequency || 'moderate'} | humidity=${sp.humidityNeed || 'medium'} | ${petLabel} | difficulty=${sp.difficulty || 'beginner'} | ${priceInfo}${care}`;
+  });
+  return [
+    'APPROVED PLANT SPECIES CATALOG (from plant_species database — EVERY recommended plant MUST come from this list and include its exact speciesId):',
+    ...lines,
+  ].join('\n');
+}
+
+function matchCostItemForPlant(
+  costItems: CostLineItem[],
+  plantName: string,
+  speciesCommonName: string,
+  speciesId: string,
+  usedIndices: Set<number>
+): number {
+  const tokens = `${plantName} ${speciesCommonName} ${speciesId.replace(/_/g, ' ')}`
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
+
+  let bestIdx = -1;
+  let bestScore = 0;
+
+  for (let i = 0; i < costItems.length; i++) {
+    if (usedIndices.has(i)) continue;
+    const item = costItems[i];
+    if (item.category !== 'plant') continue;
+    const hay = item.item.toLowerCase();
+    let score = 0;
+    if (hay.includes(plantName.toLowerCase()) || hay.includes(speciesCommonName.toLowerCase())) {
+      score += 10;
+    }
+    for (const tk of tokens) {
+      if (hay.includes(tk)) score += 2;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestScore > 0 ? bestIdx : -1;
+}
 
 const TEXT_MODEL = 'gemini-3.5-flash-lite';
 const IMAGE_EDIT_MODEL = 'gemini-3.1-flash-lite-image';
@@ -275,6 +343,10 @@ const threeOptionsPlanSchema: Schema = {
             items: {
               type: Type.OBJECT,
               properties: {
+                speciesId: {
+                  type: Type.STRING,
+                  description: 'Exact species_id from the APPROVED PLANT SPECIES CATALOG',
+                },
                 name: { type: Type.STRING },
                 botanicalName: {
                   type: Type.STRING,
@@ -288,7 +360,7 @@ const threeOptionsPlanSchema: Schema = {
                 potPairing: { type: Type.STRING },
                 unitPrice: {
                   type: Type.NUMBER,
-                  description: 'Local nursery price per plant in city currency',
+                  description: 'Local nursery price per plant in city currency (use avg_vendor_price when provided)',
                 },
                 watering: {
                   type: Type.STRING,
@@ -308,6 +380,7 @@ const threeOptionsPlanSchema: Schema = {
                 },
               },
               required: [
+                'speciesId',
                 'name',
                 'botanicalName',
                 'placement',
@@ -457,6 +530,7 @@ export async function executeGenerateLandscapeOptions(params: {
   beforeImageUrl: string;
   stylePreference: string;
   lightCondition: string;
+  environmentConditions?: EnvironmentConditions;
   constraints: string;
   city: string;
   count?: number;
@@ -467,6 +541,7 @@ export async function executeGenerateLandscapeOptions(params: {
   const requestedCount = Math.min(9, Math.max(1, params.count ?? 9));
   const startOptionNumber = Math.max(1, params.startOptionNumber ?? 1);
   const priorDesigns = params.existingLayouts || [];
+  const env = params.environmentConditions;
 
   const priorText =
     priorDesigns.length > 0
@@ -478,19 +553,66 @@ export async function executeGenerateLandscapeOptions(params: {
           .join('\n')}`
       : '';
 
+  // Stage 1 + 2: Retrieve grounded plant_species candidates & full pricing map from Cloud SQL
+  let candidateSpecies: SpeciesWithVendorPricing[] = [];
+  let speciesMap = new Map<string, SpeciesWithVendorPricing>();
+  try {
+    const [candidates, allMap] = await Promise.all([
+      findCandidatePlantSpecies({
+        lightCondition: env?.lightCondition || params.lightCondition,
+        waterFrequency:
+          env?.waterFrequency && env.waterFrequency !== 'any'
+            ? env.waterFrequency
+            : undefined,
+        humidityNeed:
+          env?.humidityNeed && env.humidityNeed !== 'any'
+            ? env.humidityNeed
+            : undefined,
+        difficulty:
+          env?.difficulty && env.difficulty !== 'any'
+            ? env.difficulty
+            : undefined,
+        petSafeOnly: env?.petSafeOnly ? true : undefined,
+        constraints: params.constraints,
+        stylePreference: params.stylePreference,
+        city: params.city,
+        balconyOnly: true,
+        limit: 32,
+      }),
+      getAllSpeciesPricingMap(),
+    ]);
+    candidateSpecies = candidates;
+    speciesMap = allMap;
+  } catch (err) {
+    console.warn('Could not load plant_species catalog for landscape options:', err);
+  }
+
+  const speciesCatalogPrompt = formatSpeciesCatalogForPrompt(candidateSpecies);
+
+  const envSummaryLines = env
+    ? [
+        env.waterFrequency !== 'any' ? `Watering Preference: ${env.waterFrequency}` : '',
+        env.humidityNeed !== 'any' ? `Humidity Level: ${env.humidityNeed}` : '',
+        env.difficulty !== 'any' ? `Care Difficulty: ${env.difficulty}` : '',
+        env.petSafeOnly ? 'Pet Safety: Strictly pet-safe non-toxic plants only' : '',
+      ].filter(Boolean)
+    : [];
+
   const planningPrompt = [
     'Analyze the uploaded photograph of the customer space carefully (railing/wall structure, floor space, vertical height, and daylight).',
     `Create EXACTLY ${requestedCount} visually and spatially distinct landscaping layout option${requestedCount === 1 ? '' : 's'} tailored to this exact space in one JSON array.`,
     `City / Region: ${params.city}`,
-    `Light Condition: ${params.lightCondition}`,
+    `Light Condition: ${env?.lightCondition || params.lightCondition}`,
+    ...envSummaryLines,
     `User Style / Request: ${params.stylePreference}`,
     `Additional Constraints: ${params.constraints || 'None specified'}`,
     priorText,
+    speciesCatalogPrompt,
     '',
     `Requirements for the ${requestedCount} layout option${requestedCount === 1 ? '' : 's'}:`,
     '1. DO NOT organize, name, or differentiate options as low-cost, medium-cost, or high-cost tiers (never use words like "Budget", "Low Cost", "Mid-Tier", "Economy", "Premium", or "Luxury" in titles or labels). Instead, vary the SPATIAL LAYOUT and aesthetic direction across all 9 concepts—such as vertical railing cascades with open floor, tiered corner sanctuaries, asymmetric perimeter frames, sculptural specimen groupings, herb & trellis walls, stepped timber/stone borders, Mediterranean terracotta rows, hanging macramé canopies, and warm lantern evening nooks.',
     '2. Keep each option concise and crisp (3 plant entries, 2-3 decor/material entries, 5-6 costItems) so all 9 options fit cleanly and completely in the JSON response.',
-    '3. Recommend ONLY regionally suitable plants that thrive in the stated city climate and light condition. Include localized unitPrice, watering, fertilizer, sunlightCare, and maintenanceNeeded (all concise phrases) for EVERY plant.',
+    '3. Recommend ONLY plants present in the APPROVED PLANT SPECIES CATALOG above that thrive in the stated city climate, light condition, and user constraints (such as pet safety or low maintenance). Set each plant\'s speciesId to its exact catalog species_id and use its avg_vendor_price as unitPrice when listed. Include watering, fertilizer, sunlightCare, and maintenanceNeeded (all concise phrases) for EVERY plant.',
     '4. For every decor/material item (pots, hanging baskets, railing planters, floor mats/deck tiles, trellises, warm lights), specify exact localized unitPrice and concise visual details (dimensions, finish, color, and where placed in the rendered layout).',
     '5. Include plants, planters, lighting, potting soil, and gardener installation/setup labor in costItems.',
     '6. Localize currencyCode, currencySymbol, and realistic local nursery + gardener installation prices for the user city.',
@@ -558,9 +680,6 @@ export async function executeGenerateLandscapeOptions(params: {
       };
     });
 
-    const estimatedTotal = costItems.reduce((sum, r) => sum + r.totalPrice, 0);
-    const tokenDepositAmount = computeTokenDeposit(estimatedTotal, currencyCode);
-
     const renderResult = renderSettled[idx];
     let afterImageUrl: string | undefined;
     let imageError: string | undefined;
@@ -572,34 +691,105 @@ export async function executeGenerateLandscapeOptions(params: {
     }
 
     const optionNumber = startOptionNumber + idx;
+    const usedCostIndices = new Set<number>();
 
     const normalizedPlants: LandscapeOptionItem['plants'] = (
       Array.isArray(opt.plants) ? opt.plants : []
     ).map((p) => {
       const qty = Math.max(1, Math.round(Number(p.quantity) || 1));
-      const matchedCost = costItems.find(
-        (c) =>
-          c.category === 'plant' &&
-          c.item.toLowerCase().includes(p.name.toLowerCase().split(' ')[0] || '')
+
+      // Guarantee every plant in the design maps to a canonical plant_species entry
+      const resolved =
+        speciesMap.size > 0
+          ? resolveDesignPlantToSpecies(p.name, p.botanicalName, p.speciesId, speciesMap)
+          : null;
+
+      const canonicalName =
+        resolved && resolved.speciesId !== 'generic_indian_balcony_ornamental'
+          ? resolved.commonName
+          : p.name;
+      const canonicalBotanical =
+        p.botanicalName || resolved?.careGuide?.botanicalName || '';
+
+      const costIdx = matchCostItemForPlant(
+        costItems,
+        p.name,
+        canonicalName,
+        resolved?.speciesId || '',
+        usedCostIndices
       );
-      const unitPrice = Math.max(
-        0,
-        Math.round(Number(p.unitPrice) || matchedCost?.unitPrice || 0)
-      );
+      if (costIdx >= 0) usedCostIndices.add(costIdx);
+      const matchedCost = costIdx >= 0 ? costItems[costIdx] : undefined;
+
+      // Apply AVG(vendor_plant_listings.price) when available (INR vendor catalog)
+      const hasAvgVendorPrice =
+        currencyCode === 'INR' &&
+        resolved !== null &&
+        resolved.avgVendorPrice !== null &&
+        resolved.avgVendorPrice > 0;
+
+      const unitPrice = hasAvgVendorPrice
+        ? Math.max(1, Math.round(resolved!.avgVendorPrice!))
+        : Math.max(0, Math.round(Number(p.unitPrice) || matchedCost?.unitPrice || 0));
+
+      const priceSource: 'vendor_average' | 'estimated' = hasAvgVendorPrice
+        ? 'vendor_average'
+        : 'estimated';
+
+      // Keep corresponding costItems entry synchronized with average vendor price
+      if (matchedCost) {
+        matchedCost.speciesId = resolved?.speciesId;
+        matchedCost.priceSource = priceSource;
+        if (hasAvgVendorPrice) {
+          matchedCost.unitPrice = unitPrice;
+          matchedCost.totalPrice = matchedCost.quantity * unitPrice;
+          matchedCost.notes = `Avg vendor price across ${resolved!.pricedListingCount} priced listing${resolved!.pricedListingCount === 1 ? '' : 's'}`;
+        }
+      } else if (resolved) {
+        costItems.unshift({
+          item: `${canonicalName} (${p.potPairing || 'Nursery Plant'})`,
+          category: 'plant',
+          placement: p.placement || 'floor',
+          quantity: qty,
+          unitPrice,
+          totalPrice: qty * unitPrice,
+          speciesId: resolved.speciesId,
+          priceSource,
+          notes: hasAvgVendorPrice
+            ? `Avg vendor price across ${resolved.pricedListingCount} priced listing${resolved.pricedListingCount === 1 ? '' : 's'}`
+            : undefined,
+        });
+      }
+
       return {
-        name: p.name,
-        botanicalName: p.botanicalName || '',
+        speciesId: resolved?.speciesId || p.speciesId,
+        name: canonicalName,
+        botanicalName: canonicalBotanical,
         placement: p.placement || 'floor',
         quantity: qty,
         potPairing: p.potPairing || 'Matched planter',
         unitPrice,
         totalPrice: qty * unitPrice,
-        watering: p.watering || 'Water when top 1–2 inches of soil feel dry.',
-        fertilizer: p.fertilizer || 'Slow-release organic feed every 4–6 weeks.',
+        avgVendorPrice: resolved?.avgVendorPrice ?? null,
+        vendorListingCount: resolved?.vendorListingCount ?? 0,
+        pricedListingCount: resolved?.pricedListingCount ?? 0,
+        priceSource,
+        recommendedSupplyTags: resolved?.recommendedSupplyTags || [],
+        watering:
+          p.watering ||
+          resolved?.careGuide?.watering ||
+          'Water when top 1–2 inches of soil feel dry.',
+        fertilizer:
+          p.fertilizer ||
+          resolved?.careGuide?.fertilizer ||
+          'Slow-release organic feed every 4–6 weeks.',
         sunlightCare:
-          p.sunlightCare || `Acclimated to ${params.lightCondition}.`,
+          p.sunlightCare ||
+          resolved?.careGuide?.sunlight ||
+          `Acclimated to ${params.lightCondition}.`,
         maintenanceNeeded:
           p.maintenanceNeeded ||
+          resolved?.careGuide?.pruningAndCare ||
           'Trim spent leaves monthly and check pot drainage holes.',
       };
     });
@@ -626,6 +816,9 @@ export async function executeGenerateLandscapeOptions(params: {
         details: d.details || `${d.category.replace('_', ' ')} featured in layout`,
       };
     });
+
+    const estimatedTotal = costItems.reduce((sum, r) => sum + r.totalPrice, 0);
+    const tokenDepositAmount = computeTokenDeposit(estimatedTotal, currencyCode);
 
     return {
       id: `opt-${Date.now()}-${optionNumber}-${Math.random().toString(36).slice(2, 6)}`,
@@ -656,7 +849,8 @@ export async function executeGenerateLandscapeOptions(params: {
     type: 'landscape_options',
     title: parsed.galleryTitle || `Landscaping Layouts for ${params.city}`,
     city: params.city,
-    lightCondition: params.lightCondition,
+    lightCondition: env?.lightCondition || params.lightCondition,
+    environmentConditions: env,
     climateNote: parsed.climateNote || '',
     userRequestSummary: params.stylePreference,
     beforeImageUrl: params.beforeImageUrl,
@@ -667,6 +861,10 @@ export async function executeGenerateLandscapeOptions(params: {
 const plantItemSchema: Schema = {
   type: Type.OBJECT,
   properties: {
+    speciesId: {
+      type: Type.STRING,
+      description: 'Exact species_id from the APPROVED PLANT SPECIES CATALOG',
+    },
     name: { type: Type.STRING, description: 'Common plant name' },
     botanicalName: { type: Type.STRING, description: 'Scientific botanical name' },
     placement: {
@@ -682,6 +880,7 @@ const plantItemSchema: Schema = {
     },
   },
   required: [
+    'speciesId',
     'name',
     'botanicalName',
     'placement',
@@ -800,26 +999,75 @@ interface RawDesignPlanResponse {
  */
 export async function executeGenerateDesignPlan(params: {
   lightCondition: string;
+  environmentConditions?: EnvironmentConditions;
   constraints: string;
   city: string;
   imageBase64?: string;
   mimeType?: string;
 }): Promise<DesignPlanArtifact> {
   const ai = getGeminiClient();
+  const env = params.environmentConditions;
+
+  let candidateSpecies: SpeciesWithVendorPricing[] = [];
+  let speciesMap = new Map<string, SpeciesWithVendorPricing>();
+  try {
+    const [candidates, allMap] = await Promise.all([
+      findCandidatePlantSpecies({
+        lightCondition: env?.lightCondition || params.lightCondition,
+        waterFrequency:
+          env?.waterFrequency && env.waterFrequency !== 'any'
+            ? env.waterFrequency
+            : undefined,
+        humidityNeed:
+          env?.humidityNeed && env.humidityNeed !== 'any'
+            ? env.humidityNeed
+            : undefined,
+        difficulty:
+          env?.difficulty && env.difficulty !== 'any'
+            ? env.difficulty
+            : undefined,
+        petSafeOnly: env?.petSafeOnly ? true : undefined,
+        constraints: params.constraints,
+        city: params.city,
+        balconyOnly: true,
+        limit: 30,
+      }),
+      getAllSpeciesPricingMap(),
+    ]);
+    candidateSpecies = candidates;
+    speciesMap = allMap;
+  } catch (err) {
+    console.warn('Could not load plant_species catalog for design plan:', err);
+  }
+
+  const speciesCatalogPrompt = formatSpeciesCatalogForPrompt(candidateSpecies);
 
   const prompt = [
     'Create a practical, realistic balcony or interior garden design plan tailored to the user specifications below.',
     `City / Region: ${params.city}`,
-    `Light Condition: ${params.lightCondition}`,
+    `Light Condition: ${env?.lightCondition || params.lightCondition}`,
+    env?.waterFrequency && env.waterFrequency !== 'any'
+      ? `Watering Preference: ${env.waterFrequency}`
+      : '',
+    env?.humidityNeed && env.humidityNeed !== 'any'
+      ? `Humidity Level: ${env.humidityNeed}`
+      : '',
+    env?.difficulty && env.difficulty !== 'any'
+      ? `Care Difficulty: ${env.difficulty}`
+      : '',
+    env?.petSafeOnly ? 'Pet Safety: Strictly pet-safe non-toxic plants only' : '',
     `User Constraints & Preferences: ${params.constraints}`,
+    speciesCatalogPrompt,
     '',
     'Requirements:',
-    '1. Recommend ONLY regionally suitable plants that thrive naturally in the stated city climate and light condition.',
+    '1. Recommend ONLY plants from the APPROVED PLANT SPECIES CATALOG above that thrive naturally in the stated city climate, light condition, and user constraints. Set speciesId to the exact catalog species_id and use avg_vendor_price when listed.',
     '2. Categorize plants accurately across hanging, railing, and floor zones (provide at least 1-3 plants per applicable zone).',
     '3. Respect every constraint strictly (for example, if the user specifies no furniture, pet-safe plants, low maintenance, or a maximum budget, adhere strictly).',
     '4. Localize currencyCode, currencySymbol, and realistic local nursery & planter prices for the stated city.',
     '5. Include plants, planters/hooks/railing brackets, potting mix, and any requested ambient lighting or floor mats in costItems so the total reflects a real turnkey setup.',
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const contents: Array<
     { text: string } | { inlineData: { mimeType: string; data: string } }
@@ -851,6 +1099,8 @@ export async function executeGenerateDesignPlan(params: {
   }
 
   const parsed = JSON.parse(rawText) as RawDesignPlanResponse;
+  const currencyCode = parsed.currencyCode || 'INR';
+  const currencySymbol = parsed.currencySymbol || '₹';
 
   const costItems: CostLineItem[] = (parsed.costItems || []).map((row) => {
     const qty = Math.max(1, Math.round(Number(row.quantity) || 1));
@@ -866,6 +1116,69 @@ export async function executeGenerateDesignPlan(params: {
     };
   });
 
+  const usedCostIndices = new Set<number>();
+
+  const enrichPlanPlant = (
+    p: PlantRecommendation,
+    placement: 'hanging' | 'railing' | 'floor'
+  ): PlantRecommendation => {
+    const resolved =
+      speciesMap.size > 0
+        ? resolveDesignPlantToSpecies(p.name, p.botanicalName, p.speciesId, speciesMap)
+        : null;
+
+    const canonicalName =
+      resolved && resolved.speciesId !== 'generic_indian_balcony_ornamental'
+        ? resolved.commonName
+        : p.name;
+
+    const hasAvgVendorPrice =
+      currencyCode === 'INR' &&
+      resolved !== null &&
+      resolved.avgVendorPrice !== null &&
+      resolved.avgVendorPrice > 0;
+
+    const priceSource: 'vendor_average' | 'estimated' = hasAvgVendorPrice
+      ? 'vendor_average'
+      : 'estimated';
+
+    const costIdx = matchCostItemForPlant(
+      costItems,
+      p.name,
+      canonicalName,
+      resolved?.speciesId || '',
+      usedCostIndices
+    );
+    if (costIdx >= 0) {
+      usedCostIndices.add(costIdx);
+      const row = costItems[costIdx];
+      row.speciesId = resolved?.speciesId;
+      row.priceSource = priceSource;
+      if (hasAvgVendorPrice) {
+        const avg = Math.max(1, Math.round(resolved!.avgVendorPrice!));
+        row.unitPrice = avg;
+        row.totalPrice = row.quantity * avg;
+        row.notes = `Avg vendor price across ${resolved!.pricedListingCount} priced listing${resolved!.pricedListingCount === 1 ? '' : 's'}`;
+      }
+    }
+
+    return {
+      ...p,
+      speciesId: resolved?.speciesId || p.speciesId,
+      name: canonicalName,
+      botanicalName: p.botanicalName || resolved?.careGuide?.botanicalName || '',
+      placement,
+      avgVendorPrice: resolved?.avgVendorPrice ?? null,
+      vendorListingCount: resolved?.vendorListingCount ?? 0,
+      pricedListingCount: resolved?.pricedListingCount ?? 0,
+      priceSource,
+    };
+  };
+
+  const hanging = (parsed.hangingPlants || []).map((p) => enrichPlanPlant(p, 'hanging'));
+  const railing = (parsed.railingPlants || []).map((p) => enrichPlanPlant(p, 'railing'));
+  const floor = (parsed.floorPlants || []).map((p) => enrichPlanPlant(p, 'floor'));
+
   const subtotal = costItems.reduce((sum, item) => sum + item.totalPrice, 0);
 
   return {
@@ -874,24 +1187,16 @@ export async function executeGenerateDesignPlan(params: {
     title: parsed.title || `${params.city} Garden Plan`,
     city: parsed.city || params.city,
     climateNote: parsed.climateNote || '',
-    lightCondition: parsed.lightCondition || params.lightCondition,
+    lightCondition: env?.lightCondition || parsed.lightCondition || params.lightCondition,
+    environmentConditions: env,
     constraintsSummary: parsed.constraintsSummary || params.constraints,
-    currencyCode: parsed.currencyCode || 'USD',
-    currencySymbol: parsed.currencySymbol || '$',
+    currencyCode,
+    currencySymbol,
     layoutIdeas: Array.isArray(parsed.layoutIdeas) ? parsed.layoutIdeas : [],
     plants: {
-      hanging: (parsed.hangingPlants || []).map((p) => ({
-        ...p,
-        placement: 'hanging',
-      })),
-      railing: (parsed.railingPlants || []).map((p) => ({
-        ...p,
-        placement: 'railing',
-      })),
-      floor: (parsed.floorPlants || []).map((p) => ({
-        ...p,
-        placement: 'floor',
-      })),
+      hanging,
+      railing,
+      floor,
     },
     costItems,
     subtotal,

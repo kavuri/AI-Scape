@@ -12,6 +12,7 @@ export interface BeforeAfterArtifact {
 }
 
 export interface PlantRecommendation {
+  speciesId?: string;
   name: string;
   botanicalName: string;
   placement: PlacementZone;
@@ -19,6 +20,10 @@ export interface PlantRecommendation {
   watering: string;
   potSuggestion: string;
   whyItFits: string;
+  avgVendorPrice?: number | null;
+  vendorListingCount?: number;
+  pricedListingCount?: number;
+  priceSource?: 'vendor_average' | 'estimated';
 }
 
 export interface CostLineItem {
@@ -30,6 +35,42 @@ export interface CostLineItem {
   totalPrice: number;
   notes?: string;
   excluded?: boolean;
+  speciesId?: string;
+  priceSource?: 'vendor_average' | 'estimated';
+}
+
+export interface EnvironmentConditions {
+  lightCondition: string;
+  waterFrequency: 'any' | 'low' | 'moderate' | 'high';
+  humidityNeed: 'any' | 'low' | 'medium' | 'high';
+  difficulty: 'any' | 'beginner' | 'intermediate' | 'expert';
+  petSafeOnly: boolean;
+}
+
+export interface CareMaterialVendorListing {
+  listingId: string;
+  productName: string;
+  potOrBagSize: string | null;
+  price: number | null;
+  sourceUrl: string;
+  vendorStoreId: string;
+}
+
+export interface CareMaterialRecommendation {
+  tag: string;
+  name: string;
+  packSize: string;
+  role: 'growing_media' | 'drainage' | 'nutrition' | 'pest_care' | 'support';
+  whyNeeded: string;
+  usageTip: string;
+  matchedPlants: string[];
+  unitPrice: number;
+  currencyCode: string;
+  currencySymbol: string;
+  priceSource: 'vendor_average' | 'estimated';
+  vendorListingCount: number;
+  pricedListingCount: number;
+  sampleVendorListings: CareMaterialVendorListing[];
 }
 
 export interface LandscapeOptionItem {
@@ -49,6 +90,7 @@ export interface LandscapeOptionItem {
   currencyCode: string;
   currencySymbol: string;
   plants: Array<{
+    speciesId?: string;
     name: string;
     botanicalName?: string;
     placement: PlacementZone;
@@ -56,6 +98,11 @@ export interface LandscapeOptionItem {
     potPairing: string;
     unitPrice?: number;
     totalPrice?: number;
+    avgVendorPrice?: number | null;
+    vendorListingCount?: number;
+    pricedListingCount?: number;
+    priceSource?: 'vendor_average' | 'estimated';
+    recommendedSupplyTags?: string[];
     watering?: string;
     fertilizer?: string;
     sunlightCare?: string;
@@ -80,6 +127,7 @@ export interface LandscapeOptionsArtifact {
   title: string;
   city: string;
   lightCondition: string;
+  environmentConditions?: EnvironmentConditions;
   climateNote: string;
   userRequestSummary: string;
   beforeImageUrl: string;
@@ -93,6 +141,7 @@ export interface DesignPlanArtifact {
   city: string;
   climateNote: string;
   lightCondition: string;
+  environmentConditions?: EnvironmentConditions;
   constraintsSummary: string;
   currencyCode: string;
   currencySymbol: string;

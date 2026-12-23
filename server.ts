@@ -1,14 +1,17 @@
 import 'dotenv/config';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { parse } from 'node:url';
 import next from 'next';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 
+const hasProductionBuild = fs.existsSync(path.join(process.cwd(), '.next', 'BUILD_ID'));
 const dev =
-  process.env.NODE_ENV !== 'production' &&
-  !process.env.K_SERVICE &&
-  process.env.npm_lifecycle_event !== 'start';
+  process.env.npm_lifecycle_event !== 'start' &&
+  (!hasProductionBuild ||
+    (process.env.NODE_ENV !== 'production' && !process.env.K_SERVICE));
 if (!dev) {
   (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
 }
@@ -272,6 +275,18 @@ const LEGACY_VITE_RECOVERY_SCRIPT = `
 
 let nextReadyError: unknown = null;
 let nextReadyPromise: Promise<void> | null = null;
+let plantSpeciesBootstrapTriggered = false;
+
+function triggerPlantSpeciesBootstrapOnce(): void {
+  if (plantSpeciesBootstrapTriggered) return;
+  if (!process.env.SQL_HOST || !process.env.SQL_DB_NAME) return;
+  plantSpeciesBootstrapTriggered = true;
+  import('./src/db/bootstrap.ts')
+    .then(({ ensurePlantSpeciesBootstrapped }) => ensurePlantSpeciesBootstrapped())
+    .catch((err) => {
+      console.error('Lazy plant_species server bootstrap error:', err);
+    });
+}
 
 function ensureNextPrepared(): Promise<void> {
   if (!nextReadyPromise) {
@@ -326,6 +341,11 @@ const httpServer = http.createServer(async (req, res) => {
     res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Next.js failed to initialize.');
     return;
+  }
+
+  // Trigger idempotent plant_species upload lazily on first real traffic (skips if already uploaded)
+  if (!pathname.startsWith('/_next/') && !pathname.startsWith('/__nextjs')) {
+    triggerPlantSpeciesBootstrapOnce();
   }
 
   // Prevent Next.js 16 dev cross-origin guard from 403-ing /_next/* assets

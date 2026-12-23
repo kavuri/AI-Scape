@@ -20,6 +20,7 @@ if (process.env.APP_URL) {
 
 const nextConfig = {
   allowedDevOrigins: dynamicDevOrigins,
+  serverExternalPackages: ['pg', 'firebase-admin'],
   images: {
     unoptimized: true,
   },

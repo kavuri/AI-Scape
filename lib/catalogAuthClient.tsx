@@ -172,6 +172,130 @@ export async function streamAuthenticatedExport(params: {
   setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
 }
 
+/**
+ * Downloads the plant_species schema & seed SQL file using an in-context authenticated fetch
+ * (credentials: 'include') so embedded preview iframes never get intercepted into an HTML page.
+ * Streams to disk via File System Access API when available, with Blob fallback.
+ */
+export async function streamPlantSpeciesSqlDownload(): Promise<void> {
+  const fallbackFilename = 'ai-scape-plant-species-schema-and-seed.sql';
+  const res = await fetch('/api/plant-species/download', {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+    headers: {
+      Accept: 'application/sql, text/plain, */*',
+      'x-requested-with': 'ai-scape-client',
+    },
+  });
+
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(payload?.error || `SQL download failed (${res.status})`);
+  }
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new Error(
+      'Received an HTML response instead of the SQL file. Please refresh the page and try again.'
+    );
+  }
+
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+
+  const body = res.body;
+  if (!body) {
+    const text = await res.text();
+    if (/^\s*<(?:!doctype|html)\b/i.test(text.slice(0, 200))) {
+      throw new Error('Unexpected HTML content returned instead of SQL.');
+    }
+    const blob = new Blob([text], { type: 'application/sql; charset=utf-8' });
+    const dlUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = dlUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(dlUrl), 5000);
+    return;
+  }
+
+  const reader = body.getReader();
+  const firstRead = await reader.read();
+  if (firstRead.done || !firstRead.value) {
+    throw new Error('Downloaded SQL file was empty.');
+  }
+
+  const headPreview = new TextDecoder().decode(firstRead.value.slice(0, 256));
+  if (/^\s*<(?:!doctype|html)\b/i.test(headPreview)) {
+    reader.cancel().catch(() => undefined);
+    throw new Error(
+      'Received HTML instead of SQL content. Please refresh the preview and retry.'
+    );
+  }
+
+  type SavePickerFn = (opts: {
+    suggestedName?: string;
+  }) => Promise<{
+    createWritable: () => Promise<{
+      write: (chunk: Uint8Array) => Promise<void>;
+      close: () => Promise<void>;
+      abort: () => Promise<void>;
+    }>;
+  }>;
+
+  const picker =
+    typeof window !== 'undefined'
+      ? (window as unknown as { showSaveFilePicker?: SavePickerFn }).showSaveFilePicker
+      : undefined;
+
+  if (picker) {
+    try {
+      const handle = await picker({ suggestedName: filename });
+      const writable = await handle.createWritable();
+      try {
+        await writable.write(firstRead.value);
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) await writable.write(value);
+        }
+        await writable.close();
+        return;
+      } catch (err) {
+        await writable.abort().catch(() => undefined);
+        throw err;
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        reader.cancel().catch(() => undefined);
+        return;
+      }
+      // Fall through to Blob download if showSaveFilePicker is blocked in an iframe
+    }
+  }
+
+  const chunks: BlobPart[] = [firstRead.value];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) chunks.push(value);
+  }
+
+  const blob = new Blob(chunks, { type: 'application/sql; charset=utf-8' });
+  const dlUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = dlUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(dlUrl), 5000);
+}
+
 export function useCatalogAuth() {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
   const [authReady, setAuthReady] = useState(false);

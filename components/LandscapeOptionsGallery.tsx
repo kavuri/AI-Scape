@@ -31,9 +31,23 @@ import {
   calculateSetupEstimate,
   computeTokenAmount,
 } from '@/lib/pricingPolicy';
+import {
+  DEFAULT_ENVIRONMENT_CONDITIONS,
+  DesignPlantPicker,
+  EnvironmentConditionsStrip,
+  formatLightTag,
+  formatWaterLabel,
+  type MatchedSpeciesCard,
+} from '@/components/EnvironmentPlantMatcher';
+import {
+  DesignCareMaterialsPanel,
+  getCareMaterialCostItemName,
+} from '@/components/DesignCareMaterialsPanel';
 import type {
   BeforeAfterArtifact,
+  CareMaterialRecommendation,
   CostLineItem,
+  EnvironmentConditions,
   LandscapeOptionItem,
   LandscapeOptionsArtifact,
 } from '@/lib/types';
@@ -43,6 +57,8 @@ const MAX_DESIGNS = 9;
 
 interface LandscapeOptionsGalleryProps {
   artifact: LandscapeOptionsArtifact;
+  environmentConditions?: EnvironmentConditions;
+  onEnvironmentChange?: (next: EnvironmentConditions) => void;
   onSelectAndFinalize: (option: LandscapeOptionItem, city: string) => void;
   onOptionsUpdated?: (artifactId: string, options: LandscapeOptionItem[]) => void;
   onInspectOptionBeforeAfter?: (beforeAfter: BeforeAfterArtifact) => void;
@@ -52,6 +68,10 @@ interface LandscapeOptionsGalleryProps {
     viewMode: 'full' | 'compare'
   ) => void;
   onRequestModify?: (option: LandscapeOptionItem) => void;
+  onRedesignWithPlants?: (
+    plantNames: string[],
+    conditions: EnvironmentConditions
+  ) => void;
 }
 
 interface ThumbnailState {
@@ -146,11 +166,14 @@ function computeOptionTotals(opt: LandscapeOptionItem): {
 
 export function LandscapeOptionsGallery({
   artifact,
+  environmentConditions,
+  onEnvironmentChange,
   onSelectAndFinalize,
   onOptionsUpdated,
   onInspectOptionBeforeAfter,
   onSelectOption,
   onRequestModify,
+  onRedesignWithPlants,
 }: LandscapeOptionsGalleryProps) {
   const [options, setOptions] = useState<LandscapeOptionItem[]>(
     artifact.options.slice(0, MAX_DESIGNS)
@@ -168,6 +191,23 @@ export function LandscapeOptionsGallery({
   const [thumbnails, setThumbnails] = useState<Record<string, ThumbnailState>>(
     {}
   );
+  const [localConditions, setLocalConditions] = useState<EnvironmentConditions>(
+    () =>
+      artifact.environmentConditions ||
+      environmentConditions || {
+        ...DEFAULT_ENVIRONMENT_CONDITIONS,
+        lightCondition: artifact.lightCondition || 'medium indirect light',
+      }
+  );
+  const [gallerySelectedSpeciesIds, setGallerySelectedSpeciesIds] = useState<
+    string[]
+  >([]);
+
+  const effectiveConditions = environmentConditions || localConditions;
+  const handleConditionsChange = (next: EnvironmentConditions) => {
+    setLocalConditions(next);
+    onEnvironmentChange?.(next);
+  };
 
   const detailPanelRef = useRef<HTMLDivElement | null>(null);
   const startedKeysRef = useRef<Set<string>>(new Set());
@@ -467,6 +507,277 @@ export function LandscapeOptionsGallery({
     }
   };
 
+  const syncOptionCostMutation = (
+    optionId: string,
+    mutateCostItems: (items: CostLineItem[]) => CostLineItem[]
+  ) => {
+    const updated = options.map((opt) => {
+      if (opt.id !== optionId) return opt;
+      const nextCostItems = mutateCostItems(opt.costItems);
+      const nextEstimatedTotal = nextCostItems.reduce(
+        (sum, r) => sum + r.totalPrice,
+        0
+      );
+      const nextToken = computeTokenAmount(nextEstimatedTotal, opt.currencyCode);
+      return {
+        ...opt,
+        costItems: nextCostItems,
+        estimatedTotal: nextEstimatedTotal,
+        tokenDepositAmount: nextToken,
+      };
+    });
+    setOptions(updated);
+    onOptionsUpdated?.(artifact.id, updated);
+    const updatedOpt = updated.find((o) => o.id === optionId);
+    if (updatedOpt && focusedId === optionId) {
+      onSelectOption?.(
+        artifact.id,
+        updatedOpt,
+        pictureMode === 'slider' ? 'compare' : 'full'
+      );
+    }
+  };
+
+  const handleAddCareMaterial = (
+    optionId: string,
+    material: CareMaterialRecommendation
+  ) => {
+    const itemName = getCareMaterialCostItemName(material);
+    syncOptionCostMutation(optionId, (items) => {
+      const existingIdx = items.findIndex(
+        (c) => c.item.toLowerCase() === itemName.toLowerCase()
+      );
+      if (existingIdx >= 0) {
+        return items.map((line, idx) => {
+          if (idx !== existingIdx) return line;
+          const nextQty = line.excluded ? 1 : line.quantity + 1;
+          return {
+            ...line,
+            excluded: false,
+            quantity: nextQty,
+            totalPrice: nextQty * line.unitPrice,
+          };
+        });
+      }
+      return [
+        ...items,
+        {
+          item: itemName,
+          category: 'soil_care',
+          placement: 'general',
+          quantity: 1,
+          unitPrice: material.unitPrice,
+          totalPrice: material.unitPrice,
+          notes:
+            material.matchedPlants.length > 0
+              ? `Plant health supply for ${material.matchedPlants.join(', ')}`
+              : material.whyNeeded,
+        },
+      ];
+    });
+  };
+
+  const handleUpdateCareMaterialQty = (
+    optionId: string,
+    materialName: string,
+    delta: number
+  ) => {
+    syncOptionCostMutation(optionId, (items) => {
+      const next: CostLineItem[] = [];
+      for (const line of items) {
+        if (line.item.toLowerCase() !== materialName.toLowerCase()) {
+          next.push(line);
+          continue;
+        }
+        const nextQty = line.quantity + delta;
+        if (nextQty <= 0) {
+          continue;
+        }
+        next.push({
+          ...line,
+          excluded: false,
+          quantity: nextQty,
+          totalPrice: nextQty * line.unitPrice,
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleAddAllCareMaterials = (
+    optionId: string,
+    materialsToAdd: CareMaterialRecommendation[]
+  ) => {
+    syncOptionCostMutation(optionId, (items) => {
+      const next = [...items];
+      for (const material of materialsToAdd) {
+        const itemName = getCareMaterialCostItemName(material);
+        const existingIdx = next.findIndex(
+          (c) => c.item.toLowerCase() === itemName.toLowerCase()
+        );
+        if (existingIdx >= 0) {
+          const line = next[existingIdx];
+          if (line.excluded) {
+            next[existingIdx] = {
+              ...line,
+              excluded: false,
+              quantity: Math.max(1, line.quantity),
+              totalPrice: Math.max(1, line.quantity) * line.unitPrice,
+            };
+          }
+        } else {
+          next.push({
+            item: itemName,
+            category: 'soil_care',
+            placement: 'general',
+            quantity: 1,
+            unitPrice: material.unitPrice,
+            totalPrice: material.unitPrice,
+            notes:
+              material.matchedPlants.length > 0
+                ? `Plant health supply for ${material.matchedPlants.join(', ')}`
+                : material.whyNeeded,
+          });
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleTogglePlantSelection = (species: MatchedSpeciesCard) => {
+    // Always keep gallery-level selection synced for "Redesign with Selected Plants"
+    setGallerySelectedSpeciesIds((prev) =>
+      prev.includes(species.speciesId)
+        ? prev.filter((id) => id !== species.speciesId)
+        : [...prev, species.speciesId]
+    );
+
+    // If a specific design is currently focused, immediately add or remove the plant in that design
+    if (!focusedOption) return;
+
+    const targetOptionId = focusedOption.id;
+    const isAlreadyInDesign = focusedOption.plants.some(
+      (p) =>
+        p.speciesId === species.speciesId ||
+        p.name.toLowerCase() === species.commonName.toLowerCase()
+    );
+
+    const estimatedInrUnit =
+      species.avgVendorPrice && species.avgVendorPrice > 0
+        ? Math.round(species.avgVendorPrice)
+        : 240;
+    const resolvedUnitPrice =
+      focusedOption.currencyCode === 'INR'
+        ? estimatedInrUnit
+        : Math.max(8, Math.round(estimatedInrUnit / 25));
+
+    const updated = options.map((opt) => {
+      if (opt.id !== targetOptionId) return opt;
+
+      let nextPlants = opt.plants;
+      let nextCostItems = opt.costItems;
+
+      if (isAlreadyInDesign) {
+        nextPlants = opt.plants.filter(
+          (p) =>
+            p.speciesId !== species.speciesId &&
+            p.name.toLowerCase() !== species.commonName.toLowerCase()
+        );
+        nextCostItems = opt.costItems.filter(
+          (c) =>
+            !(
+              c.category === 'plant' &&
+              c.item.toLowerCase().includes(species.commonName.toLowerCase())
+            )
+        );
+      } else {
+        const placement: 'hanging' | 'railing' | 'floor' =
+          species.recommendedSupplyTags.includes('hanging_basket')
+            ? 'hanging'
+            : species.recommendedSupplyTags.includes('railing_planter')
+              ? 'railing'
+              : 'floor';
+
+        nextPlants = [
+          ...opt.plants,
+          {
+            speciesId: species.speciesId,
+            name: species.commonName,
+            botanicalName: species.careGuide?.botanicalName || species.commonName,
+            placement,
+            quantity: 1,
+            potPairing:
+              placement === 'hanging'
+                ? 'Hanging basket planter'
+                : placement === 'railing'
+                  ? 'Railing planter box'
+                  : 'Terracotta / ceramic pot',
+            sunlightCare:
+              species.careGuide?.sunlight ||
+              (species.lightNeeds[0]
+                ? formatLightTag(species.lightNeeds[0])
+                : undefined),
+            watering:
+              species.careGuide?.watering ||
+              formatWaterLabel(species.waterFrequency),
+            maintenanceNeeded: species.careGuide?.soilMix,
+            unitPrice: resolvedUnitPrice,
+            totalPrice: resolvedUnitPrice,
+            avgVendorPrice: species.avgVendorPrice,
+            vendorListingCount: species.vendorListingCount,
+            pricedListingCount: species.pricedListingCount,
+            priceSource:
+              species.avgVendorPrice && species.avgVendorPrice > 0
+                ? 'vendor_average'
+                : 'estimated',
+            recommendedSupplyTags: species.recommendedSupplyTags,
+          },
+        ];
+
+        nextCostItems = [
+          ...opt.costItems,
+          {
+            item: species.commonName,
+            category: 'plant',
+            placement,
+            quantity: 1,
+            unitPrice: resolvedUnitPrice,
+            totalPrice: resolvedUnitPrice,
+            notes:
+              species.avgVendorPrice && species.avgVendorPrice > 0
+                ? `Selected plant · Avg vendor price across ${species.vendorListingCount} listings`
+                : 'Selected plant suited to your site conditions',
+          },
+        ];
+      }
+
+      const nextEstimatedTotal = nextCostItems.reduce(
+        (sum, r) => sum + r.totalPrice,
+        0
+      );
+      const nextToken = computeTokenAmount(nextEstimatedTotal, opt.currencyCode);
+
+      return {
+        ...opt,
+        plants: nextPlants,
+        costItems: nextCostItems,
+        estimatedTotal: nextEstimatedTotal,
+        tokenDepositAmount: nextToken,
+      };
+    });
+
+    setOptions(updated);
+    onOptionsUpdated?.(artifact.id, updated);
+    const updatedOpt = updated.find((o) => o.id === targetOptionId);
+    if (updatedOpt) {
+      onSelectOption?.(
+        artifact.id,
+        updatedOpt,
+        pictureMode === 'slider' ? 'compare' : 'full'
+      );
+    }
+  };
+
   const handleDownloadEnlarged = (opt: LandscapeOptionItem) => {
     if (!opt.afterImageUrl) return;
     const link = document.createElement('a');
@@ -476,6 +787,17 @@ export function LandscapeOptionsGallery({
   };
 
   if (options.length === 0) return null;
+
+  const activeSelectedPlantIds = focusedOption
+    ? Array.from(
+        new Set([
+          ...focusedOption.plants
+            .map((p) => p.speciesId)
+            .filter((id): id is string => Boolean(id)),
+          ...gallerySelectedSpeciesIds,
+        ])
+      )
+    : gallerySelectedSpeciesIds;
 
   const focusedTotals = focusedOption ? computeOptionTotals(focusedOption) : null;
 
@@ -520,10 +842,16 @@ export function LandscapeOptionsGallery({
             </h3>
             <p className="text-xs leading-relaxed text-[#576158] max-w-2xl">
               {artifact.climateNote} Compare the layout designs and estimated
-              costs below—click any design to scroll down to its enlarged
-              picture, materials with thumbnails &amp; prices, plant care, and
+              costs below—click any design to view its enlarged picture, plant
+              care materials to buy (cocopeat, sand, compost, fertilizers), and
               itemized cost breakdown.
             </p>
+            <EnvironmentConditionsStrip
+              city={artifact.city}
+              lightCondition={artifact.lightCondition}
+              conditions={artifact.environmentConditions}
+              className="pt-2 mt-1 border-t border-[#F0ECE4]"
+            />
           </div>
         </div>
       </div>
@@ -1218,6 +1546,11 @@ export function LandscapeOptionsGallery({
                                     ? ` · ${focusedOption.currencySymbol}${pricing.unitPrice.toLocaleString()} ea`
                                     : ''}
                                 </p>
+                                {plant.priceSource === 'vendor_average' && (
+                                  <p className="text-[10px] font-medium text-[#216342]">
+                                    Avg vendor price
+                                  </p>
+                                )}
                               </div>
                             </div>
 
@@ -1472,6 +1805,14 @@ export function LandscapeOptionsGallery({
               )}
             </div>
 
+            {/* Shoppable Plant Health & Care Materials Matched to Chosen Design */}
+            <DesignCareMaterialsPanel
+              option={focusedOption}
+              onAddCareMaterial={handleAddCareMaterial}
+              onUpdateCareMaterialQty={handleUpdateCareMaterialQty}
+              onAddAllCareMaterials={handleAddAllCareMaterials}
+            />
+
             {/* Bottom Booking & Actions Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#ECE7DD] bg-[#FAF8F4] px-4 py-3.5 sm:px-5">
               <div className="flex flex-wrap items-center gap-3 text-xs text-[#525B53]">
@@ -1537,6 +1878,29 @@ export function LandscapeOptionsGallery({
           </div>
         )}
       </div>
+
+      {/* Post-Design Plant Kind & Species Picker (shown AFTER the designs are generated) */}
+      <DesignPlantPicker
+        conditions={effectiveConditions}
+        onChangeConditions={handleConditionsChange}
+        city={artifact.city}
+        selectedPlantIds={activeSelectedPlantIds}
+        focusedDesignLabel={
+          focusedOption
+            ? `Layout ${formatOptionNum(focusedOption.optionNumber)} (${focusedOption.title})`
+            : null
+        }
+        onTogglePlant={handleTogglePlantSelection}
+        onApplySelectedToDesign={
+          onRedesignWithPlants
+            ? (selectedSpecies) =>
+                onRedesignWithPlants(
+                  selectedSpecies.map((s) => s.commonName),
+                  effectiveConditions
+                )
+            : undefined
+        }
+      />
     </section>
   );
 }

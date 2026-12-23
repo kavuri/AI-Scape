@@ -10,6 +10,7 @@ import {
 import type {
   ChatArtifact,
   ChatHistoryTurn,
+  EnvironmentConditions,
   ToolExecutionTrace,
 } from '@/lib/types';
 
@@ -24,6 +25,7 @@ interface ChatRequestBody {
   activeImageDataUrl?: string;
   activeCity?: string;
   activeLightCondition?: string;
+  environmentConditions?: EnvironmentConditions;
 }
 
 const generateLandscapeOptionsDeclaration: FunctionDeclaration = {
@@ -307,6 +309,7 @@ export async function POST(req: Request) {
             beforeImageUrl: body.activeImageDataUrl,
             stylePreference,
             lightCondition,
+            environmentConditions: body.environmentConditions,
             constraints,
             city,
           });
@@ -433,6 +436,7 @@ export async function POST(req: Request) {
         try {
           const plan = await executeGenerateDesignPlan({
             lightCondition,
+            environmentConditions: body.environmentConditions,
             constraints,
             city,
             imageBase64: body.activeImageBase64,
