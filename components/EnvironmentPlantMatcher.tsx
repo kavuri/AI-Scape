@@ -6,7 +6,9 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Cloud,
   CloudMoon,
+  CloudRain,
   CloudSun,
   Droplet,
   Droplets,
@@ -16,17 +18,28 @@ import {
   MapPin,
   PawPrint,
   Plus,
+  RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Sprout,
   Sun,
   Sunrise,
+  Thermometer,
   Trees,
+  Wand2,
   Waves,
   Wind,
 } from 'lucide-react';
-import type { EnvironmentConditions } from '@/lib/types';
+import type {
+  EnvironmentConditions,
+  WeatherEnvironmentSnapshot,
+} from '@/lib/types';
+
+export type AutoFilledEnvField =
+  | 'lightCondition'
+  | 'waterFrequency'
+  | 'humidityNeed';
 
 export interface MatchedSpeciesCard {
   speciesId: string;
@@ -248,6 +261,121 @@ export function buildEnvironmentPromptSummary(
   return parts.join(', ');
 }
 
+export function getWeatherIcon(
+  kind?: WeatherEnvironmentSnapshot['conditionKind']
+) {
+  if (kind === 'rainy') return CloudRain;
+  if (kind === 'cloudy') return Cloud;
+  if (kind === 'partly_cloudy') return CloudSun;
+  return Sun;
+}
+
+/**
+ * Compact pictorial weather readout showing that sunlight, humidity & watering
+ * were auto-selected from live local weather (Open-Meteo, zero API key needed).
+ */
+export function WeatherAutoHintStrip({
+  weather,
+  loading = false,
+  error = null,
+  autoFilledCount = 0,
+  onAutoDetect,
+}: {
+  weather?: WeatherEnvironmentSnapshot | null;
+  loading?: boolean;
+  error?: string | null;
+  autoFilledCount?: number;
+  onAutoDetect?: () => void;
+}) {
+  const WeatherIcon = getWeatherIcon(weather?.conditionKind);
+
+  if (loading) {
+    return (
+      <div className="flex items-center gap-2 rounded-xl border border-[#DCE6DF] bg-[#F3F7F4] px-3 py-2 text-[11px] text-[#1B3B2B]">
+        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+        <span className="truncate font-medium">Reading local sunlight &amp; humidity…</span>
+      </div>
+    );
+  }
+
+  if (weather) {
+    return (
+      <div className="rounded-xl border border-[#DCE6DF] bg-[#F3F7F4] px-3 py-2 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-semibold text-[#1B3B2B]">
+            <Wand2 className="h-3.5 w-3.5 shrink-0 text-[#C25E3A]" />
+            <span className="truncate">
+              {autoFilledCount > 0
+                ? 'Auto-set from local weather'
+                : 'Local weather snapshot'}
+            </span>
+          </div>
+          {onAutoDetect && (
+            <button
+              type="button"
+              onClick={onAutoDetect}
+              title="Re-apply from local weather"
+              aria-label="Re-apply environmental conditions from local weather"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#CBD8CE] bg-white text-[#1B3B2B] hover:bg-[#E7F0EA] transition-colors cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Pictorial telemetry row: Sky · Temp · Humidity · Sunshine hrs */}
+        <div className="grid grid-cols-4 gap-1.5 text-center">
+          <div className="flex flex-col items-center justify-center rounded-lg bg-white/90 py-1.5 px-1 border border-[#E2EAE4]">
+            <WeatherIcon className="h-4 w-4 text-[#C25E3A]" />
+            <span className="text-[10px] font-medium text-[#2A302A] mt-0.5 truncate max-w-full">
+              {weather.conditionLabel.split(' ')[0]}
+            </span>
+          </div>
+          <div className="flex flex-col items-center justify-center rounded-lg bg-white/90 py-1.5 px-1 border border-[#E2EAE4]">
+            <Thermometer className="h-4 w-4 text-[#C25E3A]" />
+            <span className="font-mono-tabular text-[10px] font-semibold text-[#181C18] mt-0.5">
+              {weather.tempC}°C
+            </span>
+          </div>
+          <div className="flex flex-col items-center justify-center rounded-lg bg-white/90 py-1.5 px-1 border border-[#E2EAE4]">
+            <Droplets className="h-4 w-4 text-[#256D85]" />
+            <span className="font-mono-tabular text-[10px] font-semibold text-[#181C18] mt-0.5">
+              {weather.humidityPct}%
+            </span>
+          </div>
+          <div className="flex flex-col items-center justify-center rounded-lg bg-white/90 py-1.5 px-1 border border-[#E2EAE4]">
+            <Sun className="h-4 w-4 text-[#D9822B]" />
+            <span className="font-mono-tabular text-[10px] font-semibold text-[#181C18] mt-0.5">
+              {weather.sunshineHours}h
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5">
+      {onAutoDetect && (
+        <button
+          type="button"
+          onClick={onAutoDetect}
+          className="flex w-full min-h-[40px] items-center justify-between gap-2 rounded-xl border border-dashed border-[#C7D4CB] bg-[#F6F9F7] px-3 py-2 text-[11px] font-medium text-[#1B3B2B] hover:border-[#1B3B2B] hover:bg-[#EDF3EF] transition-colors cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <CloudSun className="h-4 w-4 text-[#C25E3A] shrink-0" />
+            <span>Auto-fill sun, humidity &amp; water from weather</span>
+          </span>
+          <Wand2 className="h-3.5 w-3.5 shrink-0 text-[#1B3B2B]" />
+        </button>
+      )}
+      {error && (
+        <p className="text-[10px] text-[#8C4532]">{error}</p>
+      )}
+    </div>
+  );
+}
+
 /**
  * Compact horizontal icon + text summary bar showing the active environmental conditions
  * (used on generated design headers, design plans, and workspace context lines).
@@ -256,16 +384,19 @@ export function EnvironmentConditionsStrip({
   city,
   lightCondition,
   conditions,
+  weather,
   className = '',
 }: {
   city?: string;
   lightCondition?: string;
   conditions?: EnvironmentConditions;
+  weather?: WeatherEnvironmentSnapshot | null;
   className?: string;
 }) {
   const effectiveLight =
     conditions?.lightCondition || lightCondition || 'medium indirect light';
   const LightIcon = getLightIcon(effectiveLight);
+  const WeatherIcon = getWeatherIcon(weather?.conditionKind);
 
   return (
     <div
@@ -275,6 +406,17 @@ export function EnvironmentConditionsStrip({
         <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <MapPin className="h-3.5 w-3.5 text-[#C25E3A] shrink-0" />
           <span className="font-medium text-[#181C18]">{city}</span>
+        </span>
+      )}
+      {weather && (
+        <span
+          className="inline-flex items-center gap-1 whitespace-nowrap font-mono-tabular text-[#1B3B2B]"
+          title={`Auto-detected weather: ${weather.conditionLabel}, ${weather.tempC}°C, ${weather.humidityPct}% humidity, ${weather.sunshineHours}h sun`}
+        >
+          <WeatherIcon className="h-3.5 w-3.5 text-[#C25E3A] shrink-0" />
+          <span>{weather.tempC}°C</span>
+          <span className="text-[#9CA39D]">·</span>
+          <span>{weather.humidityPct}%</span>
         </span>
       )}
       <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -309,6 +451,18 @@ export function EnvironmentConditionsStrip({
   );
 }
 
+function AutoWeatherHint() {
+  return (
+    <span
+      title="Auto-selected from local weather — tap any option to override"
+      className="inline-flex items-center gap-1 text-[10px] font-medium text-[#1B5E3A] whitespace-nowrap shrink-0"
+    >
+      <Wand2 className="h-3 w-3 text-[#C25E3A]" />
+      Auto
+    </span>
+  );
+}
+
 /**
  * Reusable icon + text controls for selecting environmental conditions.
  * Used both before design generation (without showing plants yet) and optionally
@@ -318,18 +472,27 @@ export function EnvironmentalControlsGrid({
   conditions,
   onChange,
   compact = false,
+  autoFilledFields = [],
 }: {
   conditions: EnvironmentConditions;
   onChange: (next: EnvironmentConditions) => void;
   compact?: boolean;
+  autoFilledFields?: AutoFilledEnvField[];
 }) {
+  const isLightAuto = autoFilledFields.includes('lightCondition');
+  const isWaterAuto = autoFilledFields.includes('waterFrequency');
+  const isHumidityAuto = autoFilledFields.includes('humidityNeed');
+
   return (
     <div className={compact ? 'space-y-3.5' : 'space-y-4'}>
       {/* Row 1: Sunlight Condition Icons + Text */}
       <div className="space-y-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
-          <Sun className="h-3.5 w-3.5 text-[#C25E3A]" />
-          <span>Sunlight Exposure</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
+            <Sun className="h-3.5 w-3.5 text-[#C25E3A]" />
+            <span>Sunlight Exposure</span>
+          </div>
+          {isLightAuto && <AutoWeatherHint />}
         </div>
         <div
           className={`grid gap-2 ${
@@ -379,10 +542,13 @@ export function EnvironmentalControlsGrid({
       <div className={`grid gap-3 pt-1 ${compact ? 'grid-cols-1' : 'md:grid-cols-3'}`}>
         {/* Watering */}
         <div className="space-y-1.5">
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
-            <Droplets className="h-3.5 w-3.5 text-[#256D85]" />
-            Watering Schedule
-          </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
+              <Droplets className="h-3.5 w-3.5 text-[#256D85]" />
+              Watering Schedule
+            </span>
+            {isWaterAuto && <AutoWeatherHint />}
+          </div>
           <div className="grid grid-cols-2 gap-1.5">
             {WATER_OPTIONS.map((opt) => {
               const active = conditions.waterFrequency === opt.value;
@@ -445,10 +611,13 @@ export function EnvironmentalControlsGrid({
 
         {/* Humidity + Pet Safe */}
         <div className="space-y-1.5">
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
-            <Wind className="h-3.5 w-3.5 text-[#4E6B5E]" />
-            Humidity &amp; Home Safety
-          </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
+              <Wind className="h-3.5 w-3.5 text-[#4E6B5E]" />
+              Humidity &amp; Home Safety
+            </span>
+            {isHumidityAuto && <AutoWeatherHint />}
+          </div>
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"

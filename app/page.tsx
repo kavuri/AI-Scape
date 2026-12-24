@@ -53,6 +53,7 @@ import {
   buildEnvironmentPromptSummary,
   DEFAULT_ENVIRONMENT_CONDITIONS,
   EnvironmentConditionsStrip,
+  type AutoFilledEnvField,
 } from '@/components/EnvironmentPlantMatcher';
 import { SAMPLE_SPACES } from '@/lib/sampleSpaces';
 import {
@@ -93,6 +94,7 @@ import type {
   PersistedSelectedDesign,
   PersistedUploadedPhoto,
   PublicMarketingOffer,
+  WeatherEnvironmentSnapshot,
   SavedDesignSnapshot,
   ToolExecutionTrace,
   WhatsAppMessageRecord,
@@ -242,16 +244,121 @@ export default function AiScapePage() {
   const [environmentConditions, setEnvironmentConditions] = useState<EnvironmentConditions>(
     DEFAULT_ENVIRONMENT_CONDITIONS
   );
+  const [weatherSnapshot, setWeatherSnapshot] =
+    useState<WeatherEnvironmentSnapshot | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
+  const [autoFilledEnvFields, setAutoFilledEnvFields] = useState<
+    AutoFilledEnvField[]
+  >([]);
   const [locatingGps, setLocatingGps] = useState(false);
 
-  const handleUpdateEnvironmentConditions = useCallback((next: EnvironmentConditions) => {
-    setEnvironmentConditions(next);
-    setActiveLightCondition(next.lightCondition);
-  }, []);
+  const weatherAbortRef = useRef<AbortController | null>(null);
+
+  const applyWeatherForLocation = useCallback(
+    async (
+      cityLabel: string,
+      coords?: { lat: number; lng: number } | null
+    ) => {
+      const trimmedCity = cityLabel.trim();
+      if (!coords && trimmedCity.length < 2) return;
+
+      weatherAbortRef.current?.abort();
+      const controller = new AbortController();
+      weatherAbortRef.current = controller;
+
+      setWeatherLoading(true);
+      setWeatherError(null);
+
+      try {
+        const params = new URLSearchParams();
+        if (coords) {
+          params.set('lat', String(coords.lat));
+          params.set('lng', String(coords.lng));
+          if (trimmedCity) params.set('city', trimmedCity);
+        } else {
+          params.set('city', trimmedCity);
+        }
+
+        const res = await fetch(`/api/environment-weather?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        const payload = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          weather?: WeatherEnvironmentSnapshot;
+          error?: string;
+        };
+
+        if (!res.ok || !payload.weather) {
+          throw new Error(
+            payload.error || 'Could not detect local weather right now.'
+          );
+        }
+
+        if (controller.signal.aborted) return;
+
+        const w = payload.weather;
+        setWeatherSnapshot(w);
+        if (!coords && Number.isFinite(w.lat) && Number.isFinite(w.lng)) {
+          setActiveCoordinates({ lat: w.lat, lng: w.lng });
+        }
+        setEnvironmentConditions((prev) => ({
+          ...prev,
+          lightCondition: w.suggestedConditions.lightCondition,
+          waterFrequency: w.suggestedConditions.waterFrequency,
+          humidityNeed: w.suggestedConditions.humidityNeed,
+        }));
+        setActiveLightCondition(w.suggestedConditions.lightCondition);
+        setAutoFilledEnvFields([
+          'lightCondition',
+          'waterFrequency',
+          'humidityNeed',
+        ]);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setWeatherError(
+          err instanceof Error
+            ? err.message
+            : 'Could not detect local weather right now.'
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setWeatherLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  const handleUpdateEnvironmentConditions = useCallback(
+    (next: EnvironmentConditions) => {
+      const changedAutoFields: AutoFilledEnvField[] = [];
+      if (next.lightCondition !== environmentConditions.lightCondition) {
+        changedAutoFields.push('lightCondition');
+      }
+      if (next.waterFrequency !== environmentConditions.waterFrequency) {
+        changedAutoFields.push('waterFrequency');
+      }
+      if (next.humidityNeed !== environmentConditions.humidityNeed) {
+        changedAutoFields.push('humidityNeed');
+      }
+      setEnvironmentConditions(next);
+      setActiveLightCondition(next.lightCondition);
+      if (changedAutoFields.length > 0) {
+        setAutoFilledEnvFields((fields) =>
+          fields.filter((f) => !changedAutoFields.includes(f))
+        );
+      }
+    },
+    [environmentConditions]
+  );
 
   const handleLightConditionChange = useCallback((light: string) => {
     setActiveLightCondition(light);
     setEnvironmentConditions((prev) => ({ ...prev, lightCondition: light }));
+    setAutoFilledEnvFields((fields) =>
+      fields.filter((f) => f !== 'lightCondition')
+    );
   }, []);
 
   // Studio UI states
@@ -962,23 +1069,45 @@ export default function AiScapePage() {
     [activeCity, activeLightCondition]
   );
 
+  const handleLocationSelected = useCallback(
+    (city: string, coords?: { lat: number; lng: number } | null) => {
+      setActiveCity(city);
+      if (coords !== undefined) {
+        setActiveCoordinates(coords);
+      }
+      void applyWeatherForLocation(city, coords ?? null);
+    },
+    [applyWeatherForLocation]
+  );
+
   const handleDetectGps = useCallback(() => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setWeatherError('GPS is not available on this device.');
+      return;
+    }
     setLocatingGps(true);
+    setWeatherError(null);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(5));
         const lng = Number(pos.coords.longitude.toFixed(5));
-        setActiveCity(`Near ${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+        const label = `Near ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+        setActiveCity(label);
         setActiveCoordinates({ lat, lng });
         setLocatingGps(false);
+        void applyWeatherForLocation(label, { lat, lng });
       },
-      () => {
+      (err) => {
         setLocatingGps(false);
+        setWeatherError(
+          err.code === 1
+            ? 'Location permission denied. Search your city above to auto-fill weather.'
+            : 'Could not read GPS location. Search your city above instead.'
+        );
       },
       { timeout: 8000 }
     );
-  }, []);
+  }, [applyWeatherForLocation]);
 
   const sendMessage = useCallback(
     async (overridePrompt?: string, overrideImageDataUrl?: string | null) => {
@@ -2637,6 +2766,7 @@ export default function AiScapePage() {
                         city={activeCity}
                         lightCondition={activeLightCondition}
                         conditions={environmentConditions}
+                        weather={weatherSnapshot}
                       />
                     </div>
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1B3B2B] whitespace-nowrap shrink-0">
@@ -3009,6 +3139,7 @@ export default function AiScapePage() {
                   city={activeCity}
                   lightCondition={activeLightCondition}
                   conditions={environmentConditions}
+                  weather={weatherSnapshot}
                   className="text-[11px]"
                 />
                 <span>
@@ -3024,6 +3155,13 @@ export default function AiScapePage() {
           <StudioWorkspacePanel
             panelMode="site"
             envSavedToProfile={Boolean(authUser)}
+            weatherSnapshot={weatherSnapshot}
+            weatherLoading={weatherLoading}
+            weatherError={weatherError}
+            autoFilledEnvFields={autoFilledEnvFields}
+            onAutoDetectWeather={() =>
+              void applyWeatherForLocation(activeCity, activeCoordinates)
+            }
             activeImageDataUrl={activeImageDataUrl}
             hasConversation={messages.length > 0}
             activeCity={activeCity}
@@ -3049,6 +3187,7 @@ export default function AiScapePage() {
                 setActiveCoordinates(coords);
               }
             }}
+            onLocationSelected={handleLocationSelected}
             onLightChange={handleLightConditionChange}
             onEnvironmentChange={handleUpdateEnvironmentConditions}
             onDetectGps={handleDetectGps}
@@ -3098,6 +3237,13 @@ export default function AiScapePage() {
                     : 'site'
               }
               envSavedToProfile={Boolean(authUser)}
+              weatherSnapshot={weatherSnapshot}
+              weatherLoading={weatherLoading}
+              weatherError={weatherError}
+              autoFilledEnvFields={autoFilledEnvFields}
+              onAutoDetectWeather={() =>
+                void applyWeatherForLocation(activeCity, activeCoordinates)
+              }
               activeImageDataUrl={activeImageDataUrl}
               hasConversation={messages.length > 0}
               activeCity={activeCity}
@@ -3121,6 +3267,7 @@ export default function AiScapePage() {
                   setActiveCoordinates(coords);
                 }
               }}
+              onLocationSelected={handleLocationSelected}
               onLightChange={handleLightConditionChange}
               onEnvironmentChange={handleUpdateEnvironmentConditions}
               onDetectGps={handleDetectGps}

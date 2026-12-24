@@ -47,6 +47,27 @@ export interface EnvironmentConditions {
   petSafeOnly: boolean;
 }
 
+export interface WeatherEnvironmentSnapshot {
+  lat: number;
+  lng: number;
+  locationLabel?: string;
+  tempC: number;
+  tempMaxC: number;
+  humidityPct: number;
+  cloudCoverPct: number;
+  sunshineHours: number;
+  uvIndexMax: number;
+  rainMm: number;
+  conditionKind: 'sunny' | 'partly_cloudy' | 'cloudy' | 'rainy';
+  conditionLabel: string;
+  suggestedConditions: Pick<
+    EnvironmentConditions,
+    'lightCondition' | 'waterFrequency' | 'humidityNeed'
+  >;
+  source: 'open-meteo';
+  fetchedAt: string;
+}
+
 export interface CareMaterialVendorListing {
   listingId: string;
   productName: string;

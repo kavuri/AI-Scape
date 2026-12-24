@@ -20,6 +20,7 @@ import {
   Loader2,
   LocateFixed,
   MapPin,
+  Search,
   Sparkles,
   Trash2,
   X,
@@ -35,6 +36,8 @@ import {
 import {
   DEFAULT_ENVIRONMENT_CONDITIONS,
   EnvironmentalControlsGrid,
+  WeatherAutoHintStrip,
+  type AutoFilledEnvField,
 } from '@/components/EnvironmentPlantMatcher';
 import type {
   BeforeAfterArtifact,
@@ -46,6 +49,7 @@ import type {
   PersistedSelectedDesign,
   PersistedUploadedPhoto,
   SavedDesignSnapshot,
+  WeatherEnvironmentSnapshot,
 } from '@/lib/types';
 
 export type StudioPanelTab = 'studio' | 'orders' | 'saved';
@@ -95,10 +99,16 @@ interface StudioWorkspacePanelProps {
   activeTab?: StudioPanelTab;
   panelMode?: 'site' | 'orders' | 'saved';
   envSavedToProfile?: boolean;
+  weatherSnapshot?: WeatherEnvironmentSnapshot | null;
+  weatherLoading?: boolean;
+  weatherError?: string | null;
+  autoFilledEnvFields?: AutoFilledEnvField[];
+  onAutoDetectWeather?: () => void;
   onTabChange?: (tab: StudioPanelTab) => void;
   onOpenSaved?: () => void;
   onSelectSample?: (sample: SampleSpaceOption) => void;
   onCityChange: (city: string, coords?: { lat: number; lng: number } | null) => void;
+  onLocationSelected?: (city: string, coords?: { lat: number; lng: number } | null) => void;
   onLightChange: (light: string) => void;
   onEnvironmentChange?: (next: EnvironmentConditions) => void;
   onDetectGps: () => void;
@@ -162,6 +172,7 @@ function CityNeighborhoodSearch({
   locatingGps,
   mapsApiKey,
   onCityChange,
+  onLocationSelected,
   onDetectGps,
 }: {
   activeCity: string;
@@ -169,6 +180,7 @@ function CityNeighborhoodSearch({
   locatingGps: boolean;
   mapsApiKey: string;
   onCityChange: (city: string, coords?: { lat: number; lng: number } | null) => void;
+  onLocationSelected?: (city: string, coords?: { lat: number; lng: number } | null) => void;
   onDetectGps: () => void;
 }) {
   const [cityQuery, setCityQuery] = useState(activeCity);
@@ -364,6 +376,7 @@ function CityNeighborhoodSearch({
         });
         setShowMapPreview(true);
         onCityChange(displayLabel, item.location ?? null);
+        onLocationSelected?.(displayLabel, item.location ?? null);
         return;
       }
 
@@ -416,6 +429,7 @@ function CityNeighborhoodSearch({
       });
       setShowMapPreview(true);
       onCityChange(displayLabel, payload.place.location ?? null);
+      onLocationSelected?.(displayLabel, payload.place.location ?? null);
     } catch (err) {
       if (isQuotaError(err)) {
         window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
@@ -472,8 +486,11 @@ function CityNeighborhoodSearch({
 
       const first = payload.places?.[0];
       if (!first) {
+        // Still fall back to Open-Meteo geocoding so weather auto-fills for typed addresses
+        onCityChange(trimmed, null);
+        onLocationSelected?.(trimmed, null);
         setLocationError(
-          `No place matched "${trimmed}". Try a neighborhood or city name.`
+          `No Google Maps pin matched "${trimmed}". Trying weather lookup by name…`
         );
         return;
       }
@@ -491,10 +508,14 @@ function CityNeighborhoodSearch({
       });
       setShowMapPreview(true);
       onCityChange(displayLabel, first.location ?? null);
+      onLocationSelected?.(displayLabel, first.location ?? null);
     } catch (err) {
       if (isQuotaError(err)) {
         window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
       }
+      // Fall back to Open-Meteo geocoding so conditions still auto-set if Maps Search errors
+      onCityChange(trimmed, null);
+      onLocationSelected?.(trimmed, null);
       setLocationError(
         err instanceof Error
           ? err.message
@@ -558,6 +579,24 @@ function CityNeighborhoodSearch({
               <Loader2 className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-[#1B3B2B]" />
             )}
           </div>
+          <Button
+            type="button"
+            size="icon"
+            variant="outline"
+            onClick={() => {
+              if (suggestions.length > 0) {
+                void handleSelectPrediction(suggestions[0]);
+              } else {
+                void handleExplicitPlaceSearch();
+              }
+            }}
+            disabled={isSearchingPlace || cityQuery.trim().length < 2}
+            title="Search & set location"
+            aria-label="Search and set location"
+            className="h-11 w-11 sm:h-9 sm:w-9 shrink-0"
+          >
+            <Search className="h-4 w-4" />
+          </Button>
           <Button
             type="button"
             size="icon"
@@ -739,9 +778,15 @@ export function StudioWorkspacePanel({
   activeTab = 'studio',
   panelMode,
   envSavedToProfile = false,
+  weatherSnapshot = null,
+  weatherLoading = false,
+  weatherError = null,
+  autoFilledEnvFields = [],
+  onAutoDetectWeather,
   onTabChange,
   onOpenSaved,
   onCityChange,
+  onLocationSelected,
   onLightChange,
   onEnvironmentChange,
   onDetectGps,
@@ -839,6 +884,7 @@ export function StudioWorkspacePanel({
                 locatingGps={locatingGps}
                 mapsApiKey={mapsApiKey}
                 onCityChange={onCityChange}
+                onLocationSelected={onLocationSelected}
                 onDetectGps={onDetectGps}
               />
 
@@ -856,13 +902,22 @@ export function StudioWorkspacePanel({
                     )}
                   </div>
                   <p className="text-[11px] leading-relaxed text-[#6B746C] mt-0.5">
-                    Set sunlight, watering, care effort, humidity, and pet preferences. After your designs generate, you can pick the exact kinds of plants you want.
+                    Pick an address to auto-fill local sun, humidity &amp; water — tap any icon to adjust.
                   </p>
                 </div>
+
+                <WeatherAutoHintStrip
+                  weather={weatherSnapshot}
+                  loading={weatherLoading}
+                  error={weatherError}
+                  autoFilledCount={autoFilledEnvFields.length}
+                  onAutoDetect={onAutoDetectWeather}
+                />
 
                 <EnvironmentalControlsGrid
                   conditions={effectiveEnv}
                   compact
+                  autoFilledFields={autoFilledEnvFields}
                   onChange={(next) => {
                     if (next.lightCondition !== effectiveEnv.lightCondition) {
                       onLightChange(next.lightCondition);
