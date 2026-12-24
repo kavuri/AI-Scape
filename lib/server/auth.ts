@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import type {
   AuthenticatedUser,
   DevTestAccountPreview,
+  EnvironmentConditions,
   UserRole,
 } from '@/lib/types';
 
@@ -556,12 +557,65 @@ export function getUserById(userId: string): AuthenticatedUser | null {
   return getAuthState().usersById.get(userId) ?? null;
 }
 
+const ALLOWED_ENV_LIGHT_CONDITIONS = new Set([
+  'low-light',
+  'medium indirect light',
+  'morning sun',
+  'outdoor full sun',
+]);
+const ALLOWED_ENV_WATER = new Set(['any', 'low', 'moderate', 'high']);
+const ALLOWED_ENV_HUMIDITY = new Set(['any', 'low', 'medium', 'high']);
+const ALLOWED_ENV_DIFFICULTY = new Set([
+  'any',
+  'beginner',
+  'intermediate',
+  'expert',
+]);
+
+export function sanitizeEnvironmentConditions(
+  raw: unknown
+): EnvironmentConditions | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const lightRaw =
+    typeof obj.lightCondition === 'string'
+      ? obj.lightCondition.trim()
+      : 'medium indirect light';
+  const lightCondition = ALLOWED_ENV_LIGHT_CONDITIONS.has(lightRaw)
+    ? lightRaw
+    : 'medium indirect light';
+  const waterRaw =
+    typeof obj.waterFrequency === 'string' ? obj.waterFrequency : 'any';
+  const humidityRaw =
+    typeof obj.humidityNeed === 'string' ? obj.humidityNeed : 'any';
+  const difficultyRaw =
+    typeof obj.difficulty === 'string' ? obj.difficulty : 'any';
+
+  if (
+    !ALLOWED_ENV_WATER.has(waterRaw) ||
+    !ALLOWED_ENV_HUMIDITY.has(humidityRaw) ||
+    !ALLOWED_ENV_DIFFICULTY.has(difficultyRaw) ||
+    typeof obj.petSafeOnly !== 'boolean'
+  ) {
+    return null;
+  }
+
+  return {
+    lightCondition,
+    waterFrequency: waterRaw as EnvironmentConditions['waterFrequency'],
+    humidityNeed: humidityRaw as EnvironmentConditions['humidityNeed'],
+    difficulty: difficultyRaw as EnvironmentConditions['difficulty'],
+    petSafeOnly: obj.petSafeOnly,
+  };
+}
+
 export function updateUserProfileRecord(
   userId: string,
   patch: {
     name?: string;
     email?: string | null;
     whatsappOptIn?: boolean;
+    environmentConditions?: EnvironmentConditions;
   }
 ): AuthenticatedUser | null {
   const state = getAuthState();
@@ -581,6 +635,9 @@ export function updateUserProfileRecord(
       : {}),
     ...(typeof patch.whatsappOptIn === 'boolean'
       ? { whatsappOptIn: patch.whatsappOptIn }
+      : {}),
+    ...(patch.environmentConditions
+      ? { environmentConditions: patch.environmentConditions }
       : {}),
     updatedAt: new Date().toISOString(),
   };

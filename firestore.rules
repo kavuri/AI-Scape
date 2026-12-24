@@ -135,7 +135,7 @@ service cloud.firestore {
         data.city is string && data.city.size() <= 160 &&
         isValidCoordinates(data) &&
         data.lightCondition is string && data.lightCondition.size() <= 64 &&
-        data.lightCondition in ['low-light', 'medium indirect light', 'outdoor full sun'] &&
+        data.lightCondition in ['low-light', 'medium indirect light', 'morning sun', 'outdoor full sun'] &&
         isOptionalString(data, 'timezone', 64) &&
         isOptionalString(data, 'locale', 32) &&
         isOptionalString(data, 'userAgent', 300) &&
@@ -529,6 +529,38 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidEnvironmentConditions(data) {
+      return !('environmentConditions' in data) ||
+        data.environmentConditions == null ||
+        (
+          data.environmentConditions is map &&
+          data.environmentConditions.keys().hasAll([
+            'lightCondition',
+            'waterFrequency',
+            'humidityNeed',
+            'difficulty',
+            'petSafeOnly'
+          ]) &&
+          data.environmentConditions.keys().hasOnly([
+            'lightCondition',
+            'waterFrequency',
+            'humidityNeed',
+            'difficulty',
+            'petSafeOnly'
+          ]) &&
+          data.environmentConditions.lightCondition is string &&
+          data.environmentConditions.lightCondition.size() <= 64 &&
+          data.environmentConditions.lightCondition in ['low-light', 'medium indirect light', 'morning sun', 'outdoor full sun'] &&
+          data.environmentConditions.waterFrequency is string &&
+          data.environmentConditions.waterFrequency in ['any', 'low', 'moderate', 'high'] &&
+          data.environmentConditions.humidityNeed is string &&
+          data.environmentConditions.humidityNeed in ['any', 'low', 'medium', 'high'] &&
+          data.environmentConditions.difficulty is string &&
+          data.environmentConditions.difficulty in ['any', 'beginner', 'intermediate', 'expert'] &&
+          data.environmentConditions.petSafeOnly is bool
+        );
+    }
+
     function isValidAccountProfile(data) {
       return data.keys().hasAll([
           'id',
@@ -551,6 +583,7 @@ service cloud.firestore {
           'email',
           'emailVerified',
           'whatsappOptIn',
+          'environmentConditions',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -565,6 +598,7 @@ service cloud.firestore {
         isOptionalString(data, 'email', 160) &&
         data.emailVerified is bool &&
         data.whatsappOptIn is bool &&
+        isValidEnvironmentConditions(data) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -1012,6 +1046,7 @@ service cloud.firestore {
               'email',
               'emailVerified',
               'whatsappOptIn',
+              'environmentConditions',
               'updatedAt'
             ]) ||
             (

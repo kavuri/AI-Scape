@@ -314,22 +314,28 @@ export function EnvironmentConditionsStrip({
  * Used both before design generation (without showing plants yet) and optionally
  * inside the post-design plant picker if the user refines conditions.
  */
-function EnvironmentalControlsGrid({
+export function EnvironmentalControlsGrid({
   conditions,
   onChange,
+  compact = false,
 }: {
   conditions: EnvironmentConditions;
   onChange: (next: EnvironmentConditions) => void;
+  compact?: boolean;
 }) {
   return (
-    <div className="space-y-4">
+    <div className={compact ? 'space-y-3.5' : 'space-y-4'}>
       {/* Row 1: Sunlight Condition Icons + Text */}
       <div className="space-y-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
           <Sun className="h-3.5 w-3.5 text-[#C25E3A]" />
           <span>Sunlight Exposure</span>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div
+          className={`grid gap-2 ${
+            compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'
+          }`}
+        >
           {LIGHT_CONDITION_OPTIONS.map((opt) => {
             const active = conditions.lightCondition === opt.value;
             const Icon = opt.Icon;
@@ -338,7 +344,9 @@ function EnvironmentalControlsGrid({
                 key={opt.value}
                 type="button"
                 onClick={() => onChange({ ...conditions, lightCondition: opt.value })}
-                className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                className={`flex items-center gap-2 rounded-xl border min-h-[44px] ${
+                  compact ? 'px-2.5 py-2' : 'px-3 py-2.5'
+                } text-left transition-colors cursor-pointer ${
                   active
                     ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
                     : 'border-[#E4DFD4] bg-white text-[#2A302A] hover:border-[#1B3B2B]/50'
@@ -368,7 +376,7 @@ function EnvironmentalControlsGrid({
       </div>
 
       {/* Row 2: Watering, Care Effort, Humidity & Pet Safety */}
-      <div className="grid gap-3 md:grid-cols-3 pt-1">
+      <div className={`grid gap-3 pt-1 ${compact ? 'grid-cols-1' : 'md:grid-cols-3'}`}>
         {/* Watering */}
         <div className="space-y-1.5">
           <span className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
@@ -384,7 +392,7 @@ function EnvironmentalControlsGrid({
                   key={opt.value}
                   type="button"
                   onClick={() => onChange({ ...conditions, waterFrequency: opt.value })}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
                       : 'border-[#E4DFD4] bg-white text-[#434B44] hover:border-[#C7C0B2]'
@@ -417,7 +425,7 @@ function EnvironmentalControlsGrid({
                   key={opt.value}
                   type="button"
                   onClick={() => onChange({ ...conditions, difficulty: opt.value })}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
                       : 'border-[#E4DFD4] bg-white text-[#434B44] hover:border-[#C7C0B2]'
@@ -450,7 +458,7 @@ function EnvironmentalControlsGrid({
                   petSafeOnly: !conditions.petSafeOnly,
                 })
               }
-              className={`col-span-2 inline-flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`col-span-2 inline-flex min-h-[40px] items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 conditions.petSafeOnly
                   ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
                   : 'border-[#E4DFD4] bg-white text-[#434B44] hover:border-[#C7C0B2]'
@@ -479,7 +487,7 @@ function EnvironmentalControlsGrid({
                       humidityNeed: active ? 'any' : opt.value,
                     })
                   }
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
                       : 'border-[#E4DFD4] bg-white text-[#434B44] hover:border-[#C7C0B2]'

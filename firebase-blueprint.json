@@ -45,7 +45,7 @@
         "lightCondition": {
           "type": "string",
           "description": "Active lighting condition selected for landscaping.",
-          "enum": ["low-light", "medium indirect light", "outdoor full sun"],
+          "enum": ["low-light", "medium indirect light", "morning sun", "outdoor full sun"],
           "maxLength": 64
         },
         "timezone": {
@@ -901,6 +901,33 @@
         "whatsappOptIn": {
           "type": "boolean",
           "description": "Whether user opted in to WhatsApp communication."
+        },
+        "environmentConditions": {
+          "type": "object",
+          "description": "Saved default space environmental conditions for the authenticated user.",
+          "properties": {
+            "lightCondition": {
+              "type": "string",
+              "enum": ["low-light", "medium indirect light", "morning sun", "outdoor full sun"],
+              "maxLength": 64
+            },
+            "waterFrequency": {
+              "type": "string",
+              "enum": ["any", "low", "moderate", "high"]
+            },
+            "humidityNeed": {
+              "type": "string",
+              "enum": ["any", "low", "medium", "high"]
+            },
+            "difficulty": {
+              "type": "string",
+              "enum": ["any", "beginner", "intermediate", "expert"]
+            },
+            "petSafeOnly": {
+              "type": "boolean"
+            }
+          },
+          "required": ["lightCondition", "waterFrequency", "humidityNeed", "difficulty", "petSafeOnly"]
         },
         "createdAt": {
           "type": "string",

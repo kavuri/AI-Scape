@@ -391,6 +391,7 @@ export interface AuthenticatedUser {
   email: string | null;
   emailVerified: boolean;
   whatsappOptIn: boolean;
+  environmentConditions?: EnvironmentConditions;
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string;

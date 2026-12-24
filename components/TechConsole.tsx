@@ -13,6 +13,7 @@ import {
   Download,
   ExternalLink,
   Globe,
+  LayoutGrid,
   Leaf,
   LogOut,
   MessageCircle,
@@ -44,12 +45,15 @@ import {
   streamPlantSpeciesSqlDownload,
   useCatalogAuth,
 } from '@/lib/catalogAuthClient';
+import { SAMPLE_SPACES } from '@/lib/sampleSpaces';
+import type { SampleSpaceOption } from '@/components/StudioWorkspacePanel';
 
-type TechTab = 'scrape' | 'catalog' | 'settings' | 'logs';
+type TechTab = 'scrape' | 'catalog' | 'settings' | 'logs' | 'samples';
 
 interface TechConsoleProps {
   user: AuthenticatedUser;
   onOpenCustomerStudio: () => void;
+  onOpenSampleInStudio?: (sample: SampleSpaceOption) => void;
   onOpenWhatsApp: () => void;
   onOpenAccount: () => void;
   onLogout: () => void;
@@ -184,6 +188,7 @@ async function techApiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export default function TechConsole({
   user,
   onOpenCustomerStudio,
+  onOpenSampleInStudio,
   onOpenWhatsApp,
   onOpenAccount,
   onLogout,
@@ -1021,6 +1026,11 @@ export default function TechConsole({
                 id: 'logs',
                 label: `Run Logs (${workspace?.logs.length ?? 0})`,
                 icon: ScrollText,
+              },
+              {
+                id: 'samples',
+                label: `Sample Spaces (${SAMPLE_SPACES.length})`,
+                icon: LayoutGrid,
               },
             ] as const
           ).map((tab) => {
@@ -2192,6 +2202,100 @@ export default function TechConsole({
                   )}
                 </tbody>
               </table>
+            </div>
+          </section>
+        )}
+
+        {/* Tab 5: Sample Places & Prompts (moved off customer default screen) */}
+        {activeTab === 'samples' && (
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-[#E4DFD4] bg-[#FAF8F4] px-5 py-4">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-[#181C18]">
+                  Sample Places &amp; Prompts
+                </h2>
+                <p className="text-xs text-[#5B635C] mt-0.5">
+                  QA reference photos and starter prompts removed from the default customer screen. Copy a prompt or launch any sample inside Studio Preview.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenCustomerStudio}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#D7D1C4] bg-white px-3.5 text-xs font-medium text-[#2E352F] hover:border-[#1B3B2B] hover:text-[#1B3B2B] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Open Blank Studio Preview
+              </button>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2">
+              {SAMPLE_SPACES.map((sample) => (
+                <article
+                  key={sample.id}
+                  className="flex flex-col overflow-hidden rounded-xl border border-[#E4DFD4] bg-white"
+                >
+                  <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#EAE5DC]">
+                    <img
+                      src={sample.imagePath}
+                      alt={sample.label}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+                  <div className="flex flex-1 flex-col justify-between gap-4 p-4 sm:p-5">
+                    <div className="space-y-3">
+                      <div>
+                        <h3 className="font-display text-base font-semibold text-[#181C18]">
+                          {sample.label}
+                        </h3>
+                        <p className="text-xs text-[#6B746C] mt-0.5">
+                          {sample.subtitle}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-[#EFECE4] bg-[#FAF8F4] px-3 py-2.5">
+                        <p className="text-[11px] font-medium text-[#6B746C]">
+                          Sample Prompt
+                        </p>
+                        <p className="mt-1 text-xs leading-relaxed text-[#2E362F]">
+                          “{sample.defaultPrompt}”
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onOpenSampleInStudio) {
+                            onOpenSampleInStudio(sample);
+                          } else {
+                            onOpenCustomerStudio();
+                          }
+                        }}
+                        className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#1B3B2B] px-3.5 text-xs font-medium text-white hover:bg-[#244E39] cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        Open in Studio Preview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(sample.defaultPrompt);
+                            showToast(`Copied prompt for ${sample.label}.`);
+                          } catch {
+                            showToast('Could not copy automatically.', 'error');
+                          }
+                        }}
+                        className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#D7D1C4] bg-white px-3 text-xs font-medium text-[#2E352F] hover:bg-[#F3EFE6] cursor-pointer whitespace-nowrap"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy Prompt
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              ))}
             </div>
           </section>
         )}

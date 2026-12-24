@@ -24,6 +24,7 @@ import type {
   CostLineItem,
   DesignPlanArtifact,
   DispatchedWorkOrder,
+  EnvironmentConditions,
   LandscapeOptionItem,
   PersistedGeneratedView,
   PersistedGenerationOptionSummary,
@@ -41,6 +42,7 @@ const FALLBACK_VID_STORAGE_KEY = 'ai-scape-visitor-id-v1';
 const VALID_LIGHT_CONDITIONS = [
   'low-light',
   'medium indirect light',
+  'morning sun',
   'outdoor full sun',
 ] as const;
 
@@ -85,6 +87,7 @@ function normalizeLightCondition(value: string): ValidLightCondition {
   }
   const lower = trimmed.toLowerCase();
   if (lower.includes('low')) return 'low-light';
+  if (lower.includes('morning')) return 'morning sun';
   if (lower.includes('full') || lower.includes('outdoor')) {
     return 'outdoor full sun';
   }
@@ -1885,9 +1888,86 @@ export async function claimVisitorDataForUser(
 
 const accountProfileWriteQueue = new Map<string, Promise<void>>();
 
+const VALID_WATER_FREQ = new Set(['any', 'low', 'moderate', 'high']);
+const VALID_HUMIDITY = new Set(['any', 'low', 'medium', 'high']);
+const VALID_DIFFICULTY = new Set(['any', 'beginner', 'intermediate', 'expert']);
+
+function normalizeEnvConditions(
+  raw: unknown
+): EnvironmentConditions | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const lightCondition = normalizeLightCondition(
+    typeof obj.lightCondition === 'string'
+      ? obj.lightCondition
+      : 'medium indirect light'
+  );
+  const waterFrequency =
+    typeof obj.waterFrequency === 'string' && VALID_WATER_FREQ.has(obj.waterFrequency)
+      ? (obj.waterFrequency as EnvironmentConditions['waterFrequency'])
+      : 'any';
+  const humidityNeed =
+    typeof obj.humidityNeed === 'string' && VALID_HUMIDITY.has(obj.humidityNeed)
+      ? (obj.humidityNeed as EnvironmentConditions['humidityNeed'])
+      : 'any';
+  const difficulty =
+    typeof obj.difficulty === 'string' && VALID_DIFFICULTY.has(obj.difficulty)
+      ? (obj.difficulty as EnvironmentConditions['difficulty'])
+      : 'any';
+  return {
+    lightCondition,
+    waterFrequency,
+    humidityNeed,
+    difficulty,
+    petSafeOnly: Boolean(obj.petSafeOnly),
+  };
+}
+
+function areEnvConditionsEqual(
+  a: EnvironmentConditions | null | undefined,
+  b: EnvironmentConditions | null | undefined
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.lightCondition === b.lightCondition &&
+    a.waterFrequency === b.waterFrequency &&
+    a.humidityNeed === b.humidityNeed &&
+    a.difficulty === b.difficulty &&
+    Boolean(a.petSafeOnly) === Boolean(b.petSafeOnly)
+  );
+}
+
+/**
+ * Loads the persisted account profile snapshot (including saved environmental conditions)
+ * from /visitors/{visitorId}/accountProfiles/{accountId}.
+ */
+export async function getAccountProfileFromDb(
+  visitorId: string,
+  accountId: string
+): Promise<{
+  environmentConditions: EnvironmentConditions | null;
+} | null> {
+  if (!VISITOR_ID_REGEX.test(visitorId) || !accountId) return null;
+  const docId = sanitizeDocId(accountId, 'acct');
+  const docPath = `visitors/${visitorId}/accountProfiles/${docId}`;
+  try {
+    const snap = await getDoc(doc(db, 'visitors', visitorId, 'accountProfiles', docId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      environmentConditions: normalizeEnvConditions(data.environmentConditions),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+    return null;
+  }
+}
+
 /**
  * Persists or updates the authenticated persona profile snapshot (including
- * customer invoice email and WhatsApp opt-in) under /visitors/{visitorId}/accountProfiles/{accountId}.
+ * customer invoice email, WhatsApp opt-in, and default environmental conditions)
+ * under /visitors/{visitorId}/accountProfiles/{accountId}.
  */
 export async function saveAccountProfileToDb(
   visitorId: string,
@@ -1899,6 +1979,7 @@ export async function saveAccountProfileToDb(
     email: string | null;
     emailVerified: boolean;
     whatsappOptIn: boolean;
+    environmentConditions?: EnvironmentConditions;
   }
 ): Promise<void> {
   if (!VISITOR_ID_REGEX.test(visitorId) || !user.id) return;
@@ -1914,16 +1995,23 @@ export async function saveAccountProfileToDb(
       const nextEmail = user.email ? clampStr(user.email, 160) : null;
       const nextEmailVerified = Boolean(user.emailVerified);
       const nextWhatsappOptIn = Boolean(user.whatsappOptIn);
+      const nextEnv = user.environmentConditions
+        ? normalizeEnvConditions(user.environmentConditions)
+        : undefined;
 
       try {
         const existingSnap = await getDoc(docRef);
         if (existingSnap.exists()) {
           const cur = existingSnap.data();
+          const curEnv = normalizeEnvConditions(cur.environmentConditions);
+          const envUnchanged =
+            nextEnv === undefined || areEnvConditionsEqual(curEnv, nextEnv);
           if (
             cur.name === nextName &&
             (cur.email ?? null) === nextEmail &&
             Boolean(cur.emailVerified) === nextEmailVerified &&
-            Boolean(cur.whatsappOptIn) === nextWhatsappOptIn
+            Boolean(cur.whatsappOptIn) === nextWhatsappOptIn &&
+            envUnchanged
           ) {
             return;
           }
@@ -1932,6 +2020,7 @@ export async function saveAccountProfileToDb(
             email: nextEmail,
             emailVerified: nextEmailVerified,
             whatsappOptIn: nextWhatsappOptIn,
+            ...(nextEnv !== undefined ? { environmentConditions: nextEnv } : {}),
             updatedAt: serverTimestamp(),
           });
         } else {
@@ -1945,6 +2034,7 @@ export async function saveAccountProfileToDb(
             email: nextEmail,
             emailVerified: nextEmailVerified,
             whatsappOptIn: nextWhatsappOptIn,
+            ...(nextEnv ? { environmentConditions: nextEnv } : {}),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });

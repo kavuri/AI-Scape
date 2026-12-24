@@ -4,17 +4,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
+  Bookmark,
   Camera,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   ImagePlus,
   Leaf,
   Loader2,
+  LogOut,
   MapPin,
   MessageCircle,
   Mic,
   PanelRight,
   RotateCcw,
+  Settings2,
   Sparkles,
   UserRound,
   X,
@@ -48,13 +52,14 @@ import {
 import {
   buildEnvironmentPromptSummary,
   DEFAULT_ENVIRONMENT_CONDITIONS,
-  EnvironmentConditionsSelector,
   EnvironmentConditionsStrip,
 } from '@/components/EnvironmentPlantMatcher';
+import { SAMPLE_SPACES } from '@/lib/sampleSpaces';
 import {
   deleteSavedDesignFromDb,
   deleteSelectedDesignFromDb,
   deleteUploadedPhotoFromDb,
+  getAccountProfileFromDb,
   initVisitorSession,
   loadVisitorWorkspaceData,
   saveAccountProfileToDb,
@@ -95,25 +100,6 @@ import type {
 
 const SAVED_DESIGNS_KEY = 'ai-scape-saved-designs-v1';
 const WORK_ORDERS_KEY = 'ai-scape-work-orders-v1';
-
-const SAMPLE_SPACES: SampleSpaceOption[] = [
-  {
-    id: 'balcony',
-    label: 'Apartment Balcony',
-    subtitle: 'Compact concrete railing & tiled floor',
-    imagePath: '/images/sample_balcony_before_1796476649148.jpg',
-    defaultPrompt:
-      'Give this balcony a thick tropical look with hanging pots along the railing, plus a few clean minimalist stone-pot layouts, warm lanterns, and itemized costs.',
-  },
-  {
-    id: 'courtyard',
-    label: 'Urban Courtyard',
-    subtitle: 'Partial shade stone patio wall',
-    imagePath: '/images/sample_courtyard_before_1796476650586.jpg',
-    defaultPrompt:
-      'Show styles from a lush tropical wall with hanging ferns and terracotta planters to a clean architectural look with sleek pots, pebble borders, and full plant care.',
-  },
-];
 
 function parseDataUrl(dataUrl: string): { base64: string; mimeType: string } {
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
@@ -313,6 +299,7 @@ export default function AiScapePage() {
   const [testAccounts, setTestAccounts] = useState<DevTestAccountPreview[]>([]);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [whatsAppHubOpen, setWhatsAppHubOpen] = useState(false);
   const [emailNudgeDismissed, setEmailNudgeDismissed] = useState(false);
   const [ownerPreviewCustomerStudio, setOwnerPreviewCustomerStudio] = useState(false);
@@ -332,6 +319,7 @@ export default function AiScapePage() {
   const [dictationError, setDictationError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const bottomAnchorRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const holdingMicRef = useRef(false);
@@ -341,11 +329,35 @@ export default function AiScapePage() {
   const recordStartAtRef = useRef<number>(0);
   const visitorIdRef = useRef<string | null>(null);
   const lastSyncedSiteRef = useRef<string>('');
+  const lastSavedEnvKeyRef = useRef<string>('');
+  const hydratedEnvForUserRef = useRef<string | null>(null);
   const activeUploadedPhotoIdRef = useRef<string | null>(null);
   const artifactToGenerationIdRef = useRef<Record<string, string>>({});
   const optionIdToViewIdRef = useRef<Record<string, string>>({});
   const optionUpdateTimerRef = useRef<number | null>(null);
   const selectedDesignTimerRef = useRef<number | null>(null);
+
+  // Close profile dropdown on outside click or Escape
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        profileMenuRef.current &&
+        !profileMenuRef.current.contains(e.target as Node)
+      ) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProfileMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [profileMenuOpen]);
 
   // Hydrate phone-OTP auth session & runtime config (dev test personas vs production SMS)
   useEffect(() => {
@@ -392,11 +404,111 @@ export default function AiScapePage() {
       .catch(() => {});
   }, [designPassModalMode]);
 
-  // Sync authenticated persona profile snapshot into visitor's Firestore path
+  // Load saved environmental conditions whenever an authenticated user signs in or restores session
+  useEffect(() => {
+    if (!authUser) {
+      hydratedEnvForUserRef.current = null;
+      lastSavedEnvKeyRef.current = '';
+      return;
+    }
+    const hydrateKey = `${authUser.id}|${visitorId || 'pending'}`;
+    if (hydratedEnvForUserRef.current === hydrateKey) return;
+    if (hydratedEnvForUserRef.current?.startsWith(`${authUser.id}|`) && !visitorId) {
+      return;
+    }
+    let active = true;
+
+    const applySavedEnv = (env: EnvironmentConditions) => {
+      if (!active) return;
+      const envKey = JSON.stringify(env);
+      lastSavedEnvKeyRef.current = envKey;
+      setEnvironmentConditions(env);
+      setActiveLightCondition(env.lightCondition);
+    };
+
+    void (async () => {
+      if (visitorId) {
+        try {
+          const remoteProfile = await getAccountProfileFromDb(visitorId, authUser.id);
+          if (!active) return;
+          hydratedEnvForUserRef.current = hydrateKey;
+          if (remoteProfile?.environmentConditions) {
+            applySavedEnv(remoteProfile.environmentConditions);
+            return;
+          }
+        } catch {
+          // Fall through to server session profile
+        }
+      }
+      if (!active) return;
+      hydratedEnvForUserRef.current = hydrateKey;
+      if (authUser.environmentConditions) {
+        applySavedEnv(authUser.environmentConditions);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [authUser, visitorId]);
+
+  // Sync authenticated persona profile snapshot (and default environmental conditions) to Firestore + API
   useEffect(() => {
     if (!visitorId || !authUser) return;
-    void saveAccountProfileToDb(visitorId, authUser).catch(() => {});
+    void saveAccountProfileToDb(visitorId, {
+      id: authUser.id,
+      phone: authUser.phone,
+      role: authUser.role,
+      name: authUser.name,
+      email: authUser.email,
+      emailVerified: authUser.emailVerified,
+      whatsappOptIn: authUser.whatsappOptIn,
+      environmentConditions: authUser.environmentConditions,
+    }).catch(() => {});
   }, [visitorId, authUser]);
+
+  // Debounced auto-save of space environmental conditions to authenticated user's profile
+  useEffect(() => {
+    if (!authUser) return;
+    if (!hydratedEnvForUserRef.current?.startsWith(`${authUser.id}|`)) return;
+    const nextEnvKey = JSON.stringify(environmentConditions);
+    if (nextEnvKey === lastSavedEnvKeyRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      lastSavedEnvKeyRef.current = nextEnvKey;
+      void fetch('/api/auth/profile', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ai-scape-client',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ environmentConditions }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { user?: AuthenticatedUser } | null) => {
+          if (data?.user) {
+            setAuthUser(data.user);
+          }
+        })
+        .catch(() => {});
+
+      if (visitorIdRef.current) {
+        void saveAccountProfileToDb(visitorIdRef.current, {
+          id: authUser.id,
+          phone: authUser.phone,
+          role: authUser.role,
+          name: authUser.name,
+          email: authUser.email,
+          emailVerified: authUser.emailVerified,
+          whatsappOptIn: authUser.whatsappOptIn,
+          environmentConditions,
+        }).catch(() => {});
+      }
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [authUser, environmentConditions]);
 
   // Bootstrap visitor identity (cookie + IP/location/device metadata) & hydrate from Firestore
   useEffect(() => {
@@ -446,7 +558,13 @@ export default function AiScapePage() {
         if (session.isReturningVisitor) {
           setActiveCity(session.city);
           setActiveCoordinates(session.coordinates);
-          setActiveLightCondition(session.lightCondition);
+          if (!hydratedEnvForUserRef.current) {
+            setActiveLightCondition(session.lightCondition);
+            setEnvironmentConditions((prev) => ({
+              ...prev,
+              lightCondition: session.lightCondition,
+            }));
+          }
         }
 
         const remote = await loadVisitorWorkspaceData(session.visitorId);
@@ -1232,6 +1350,7 @@ export default function AiScapePage() {
         }
       }
       setInspectorTab('orders');
+      setMobileInspectorOpen(true);
       setMessages((prev) => [
         ...prev,
         {
@@ -1247,9 +1366,16 @@ export default function AiScapePage() {
 
   const handleAuthenticated = useCallback(
     (user: AuthenticatedUser) => {
+      hydratedEnvForUserRef.current = null;
       setAuthUser(user);
       setLoginModalOpen(false);
+      setProfileMenuOpen(false);
       setEmailNudgeDismissed(false);
+      if (user.environmentConditions) {
+        lastSavedEnvKeyRef.current = JSON.stringify(user.environmentConditions);
+        setEnvironmentConditions(user.environmentConditions);
+        setActiveLightCondition(user.environmentConditions.lightCondition);
+      }
     },
     []
   );
@@ -1268,7 +1394,10 @@ export default function AiScapePage() {
     } catch {
       // ignore network error and clear local UI state
     }
+    hydratedEnvForUserRef.current = null;
+    lastSavedEnvKeyRef.current = '';
     setAuthUser(null);
+    setProfileMenuOpen(false);
     setAccountDrawerOpen(false);
     setWhatsAppHubOpen(false);
   }, []);
@@ -1422,6 +1551,7 @@ export default function AiScapePage() {
           setSavedPlanIds((prev) => ({ ...prev, [targetPlan.id]: true }));
         }
         setInspectorTab('saved');
+        setMobileInspectorOpen(true);
         return;
       }
 
@@ -1444,6 +1574,7 @@ export default function AiScapePage() {
         setSavedPlanIds((prev) => ({ ...prev, [targetPlan.id]: true }));
       }
       setInspectorTab('saved');
+      setMobileInspectorOpen(true);
     },
     [
       latestDesignPlan,
@@ -1826,6 +1957,10 @@ export default function AiScapePage() {
         <TechConsole
           user={authUser}
           onOpenCustomerStudio={() => setTechPreviewCustomerStudio(true)}
+          onOpenSampleInStudio={(sample) => {
+            setTechPreviewCustomerStudio(true);
+            void handleLoadSample(sample);
+          }}
           onOpenWhatsApp={() => setWhatsAppHubOpen(true)}
           onOpenAccount={() => setAccountDrawerOpen(true)}
           onLogout={() => void handleLogout()}
@@ -1870,7 +2005,7 @@ export default function AiScapePage() {
   }
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#F6F4EE]">
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#F6F4EE]">
       {/* Hidden File Input (Single Upload Entry at Top-Right) */}
       <input
         ref={fileInputRef}
@@ -1885,33 +2020,33 @@ export default function AiScapePage() {
       />
 
       {/* Top Navigation Bar */}
-      <header className="flex h-16 shrink-0 items-center justify-between border-b border-[#E4DFD4] bg-[#FAF8F4]/95 px-4 sm:px-6 backdrop-blur-sm">
+      <header className="relative z-30 flex h-14 sm:h-16 shrink-0 items-center justify-between gap-2 border-b border-[#E4DFD4] bg-[#FAF8F4]/95 px-3 sm:px-6 backdrop-blur-sm">
         {/* Zone 1: Brand */}
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#1B3B2B] text-[#FAF8F4]">
-            <Leaf className="h-4.5 w-4.5" />
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <div className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl bg-[#1B3B2B] text-[#FAF8F4]">
+            <Leaf className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
           </div>
           <div className="leading-none">
-            <span className="font-display text-lg font-semibold tracking-tight text-[#181C18]">
+            <span className="font-display text-base sm:text-lg font-semibold tracking-tight text-[#181C18] whitespace-nowrap">
               AI Scape
             </span>
-            <p className="text-[11px] text-[#6B746C] hidden sm:block mt-0.5">
-              Balcony & Interior Garden Architect
+            <p className="text-[11px] text-[#6B746C] hidden md:block mt-0.5 whitespace-nowrap">
+              Balcony &amp; Interior Garden Architect
             </p>
           </div>
         </div>
 
-        {/* Zone 2: Primary Navigation Actions */}
-        <nav className="flex items-center gap-1 sm:gap-2">
+        {/* Zone 2: Primary Top Navigation (Saved stays at the top; Orders moved under Profile dropdown) */}
+        <nav className="flex items-center gap-1 sm:gap-1.5 min-w-0">
           {(authUser?.role === 'owner' && ownerPreviewCustomerStudio) && (
             <Button
               type="button"
               size="sm"
               variant="outline"
               onClick={() => setOwnerPreviewCustomerStudio(false)}
-              className="whitespace-nowrap shrink-0"
+              className="whitespace-nowrap shrink-0 hidden sm:inline-flex"
             >
-              Back to Owner Console
+              Owner Console
             </Button>
           )}
           {(authUser?.role === 'gardener' && gardenerPreviewCustomerStudio) && (
@@ -1920,9 +2055,9 @@ export default function AiScapePage() {
               size="sm"
               variant="outline"
               onClick={() => setGardenerPreviewCustomerStudio(false)}
-              className="whitespace-nowrap shrink-0"
+              className="whitespace-nowrap shrink-0 hidden sm:inline-flex"
             >
-              Back to Gardener App
+              Gardener App
             </Button>
           )}
           {(authUser?.role === 'tech' && techPreviewCustomerStudio) && (
@@ -1931,24 +2066,11 @@ export default function AiScapePage() {
               size="sm"
               variant="outline"
               onClick={() => setTechPreviewCustomerStudio(false)}
-              className="whitespace-nowrap shrink-0"
+              className="whitespace-nowrap shrink-0 hidden sm:inline-flex"
             >
-              Back to Tech Console
+              Tech Console
             </Button>
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setInspectorTab('orders');
-              setMobileInspectorOpen(true);
-            }}
-            className="whitespace-nowrap shrink-0"
-          >
-            <ClipboardCheck className="h-4 w-4" />
-            <span>Orders ({workOrders.length})</span>
-          </Button>
           <Button
             type="button"
             size="sm"
@@ -1957,25 +2079,12 @@ export default function AiScapePage() {
               setInspectorTab('saved');
               setMobileInspectorOpen(true);
             }}
-            className="whitespace-nowrap shrink-0 hidden md:inline-flex"
+            aria-label={`Saved (${savedDesigns.length})`}
+            className="min-h-[40px] sm:min-h-[34px] px-2.5 sm:px-3 whitespace-nowrap shrink-0"
           >
-            <span>Saved ({savedDesigns.length})</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              if (authUser) {
-                setWhatsAppHubOpen(true);
-              } else {
-                setLoginModalOpen(true);
-              }
-            }}
-            className="whitespace-nowrap shrink-0 hidden sm:inline-flex"
-          >
-            <MessageCircle className="h-4 w-4" />
-            <span className="hidden xl:inline">WhatsApp</span>
+            <Bookmark className="h-4 w-4 shrink-0" />
+            <span className="hidden sm:inline">Saved ({savedDesigns.length})</span>
+            <span className="sm:hidden text-[11px] font-mono-tabular">{savedDesigns.length}</span>
           </Button>
           {messages.length > 0 && (
             <Button
@@ -1984,56 +2093,204 @@ export default function AiScapePage() {
               variant="ghost"
               onClick={handleResetCanvas}
               title="Start fresh canvas"
-              className="whitespace-nowrap shrink-0 hidden xl:inline-flex"
+              className="whitespace-nowrap shrink-0 hidden md:inline-flex"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>New Canvas</span>
             </Button>
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              if (authUser) {
-                setAccountDrawerOpen(true);
-              } else {
-                setLoginModalOpen(true);
-              }
-            }}
-            className="whitespace-nowrap shrink-0"
-          >
-            <UserRound className="h-4 w-4" />
-            <span>
-              {authUser
-                ? `${authUser.name.split(' ')[0]} · ${authUser.role.charAt(0).toUpperCase()}${authUser.role.slice(1)}`
-                : 'Sign In'}
-            </span>
-          </Button>
         </nav>
 
-        {/* Zone 3: Single Top-Right Photo Upload CTA (+ mobile panel toggle) */}
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="primary"
-            onClick={() => fileInputRef.current?.click()}
-            className="whitespace-nowrap"
-          >
-            <ImagePlus className="h-4 w-4" />
-            <span>Upload Photo</span>
-          </Button>
+        {/* Zone 3: Far Top Right — Mobile Site Settings + Sign In / User Profile Dropdown (No Upload Photo here) */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <Button
             type="button"
             size="iconSm"
             variant="outline"
-            className="lg:hidden"
-            onClick={() => setMobileInspectorOpen((o) => !o)}
-            aria-label="Toggle site context panel"
+            className="lg:hidden h-10 w-10 sm:h-9 sm:w-9 shrink-0"
+            onClick={() => {
+              setInspectorTab('studio');
+              setMobileInspectorOpen((o) => !o);
+            }}
+            aria-label="Open city and environmental settings"
           >
             <PanelRight className="h-4 w-4" />
           </Button>
+
+          {authUser ? (
+            <div className="relative" ref={profileMenuRef}>
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((open) => !open)}
+                aria-haspopup="menu"
+                aria-expanded={profileMenuOpen}
+                aria-label={`${authUser.name} account menu`}
+                className="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-[#DFD9CC] bg-white px-2.5 sm:px-3 text-xs font-medium text-[#181C18] hover:border-[#1B3B2B] hover:bg-[#F3F6F4] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#1B3B2B] text-[11px] font-semibold text-[#FAF8F4]">
+                  {(authUser.name?.trim()?.charAt(0) || 'U').toUpperCase()}
+                </span>
+                <span className="hidden sm:inline max-w-[120px] truncate">
+                  {authUser.name.split(' ')[0]}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-[#6B746C] transition-transform ${profileMenuOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+
+              {profileMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="User profile menu"
+                  className="absolute right-0 top-[calc(100%+8px)] z-50 w-64 overflow-hidden rounded-2xl border border-[#DFD9CC] bg-[#FAF8F4] shadow-xl"
+                >
+                  <div className="border-b border-[#E8E3D9] bg-white px-4 py-3">
+                    <p className="text-sm font-semibold text-[#181C18] truncate">
+                      {authUser.name}
+                    </p>
+                    <p className="text-[11px] text-[#6B746C] truncate mt-0.5 capitalize">
+                      {authUser.role} · {authUser.phone}
+                    </p>
+                  </div>
+
+                  <div className="p-1.5 space-y-0.5">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setInspectorTab('orders');
+                        setMobileInspectorOpen(true);
+                      }}
+                      className="flex w-full min-h-[42px] items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#181C18] hover:bg-[#EFECE4] cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <ClipboardCheck className="h-4 w-4 text-[#1B3B2B]" />
+                        Orders
+                      </span>
+                      <span className="font-mono-tabular text-[11px] text-[#5B635C]">
+                        {workOrders.length}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setInspectorTab('saved');
+                        setMobileInspectorOpen(true);
+                      }}
+                      className="flex w-full min-h-[42px] items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#181C18] hover:bg-[#EFECE4] cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <Bookmark className="h-4 w-4 text-[#1B3B2B]" />
+                        Saved Designs
+                      </span>
+                      <span className="font-mono-tabular text-[11px] text-[#5B635C]">
+                        {savedDesigns.length}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setWhatsAppHubOpen(true);
+                      }}
+                      className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#181C18] hover:bg-[#EFECE4] cursor-pointer"
+                    >
+                      <MessageCircle className="h-4 w-4 text-[#1B3B2B]" />
+                      WhatsApp Hub
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setAccountDrawerOpen(true);
+                      }}
+                      className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#181C18] hover:bg-[#EFECE4] cursor-pointer"
+                    >
+                      <Settings2 className="h-4 w-4 text-[#1B3B2B]" />
+                      Profile &amp; Account
+                    </button>
+
+                    {authUser.role === 'owner' && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setOwnerPreviewCustomerStudio(false);
+                        }}
+                        className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1B3B2B] hover:bg-[#EFECE4] cursor-pointer"
+                      >
+                        <Sparkles className="h-4 w-4" />
+                        Owner Console
+                      </button>
+                    )}
+
+                    {authUser.role === 'gardener' && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setGardenerPreviewCustomerStudio(false);
+                        }}
+                        className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1B3B2B] hover:bg-[#EFECE4] cursor-pointer"
+                      >
+                        <Sparkles className="h-4 w-4" />
+                        Gardener App
+                      </button>
+                    )}
+
+                    {authUser.role === 'tech' && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setTechPreviewCustomerStudio(false);
+                        }}
+                        className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1B3B2B] hover:bg-[#EFECE4] cursor-pointer"
+                      >
+                        <Sparkles className="h-4 w-4" />
+                        Tech Console
+                      </button>
+                    )}
+
+                    <div className="my-1 border-t border-[#E8E3D9]" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleLogout()}
+                      className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#8C3325] hover:bg-[#FDF2F0] cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      Sign Out
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              onClick={() => setLoginModalOpen(true)}
+              aria-label="Sign In"
+              className="min-h-[40px] sm:min-h-[36px] px-3 sm:px-3.5 whitespace-nowrap shrink-0"
+            >
+              <UserRound className="h-4 w-4 shrink-0" />
+              <span>Sign In</span>
+            </Button>
+          )}
         </div>
       </header>
 
@@ -2116,13 +2373,13 @@ export default function AiScapePage() {
                     <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#C25E3A]">
                       Interactive Landscape Studio
                     </p>
-                    <h1 className="font-display text-3xl sm:text-4xl font-medium tracking-tight text-[#181C18] leading-[1.15]">
+                    <h1 className="font-display text-2xl sm:text-4xl font-medium tracking-tight text-[#181C18] leading-[1.15]">
                       Compare 9 pictorial layout options on your space.
                     </h1>
                     <p className="max-w-2xl text-sm leading-relaxed text-[#525B53]">
                       Take a photo with your camera or upload a picture below,
-                      or select one of the sample spaces on the side panel to
-                      begin landscaping.
+                      and set your city and environmental conditions in the side
+                      panel to begin landscaping.
                     </p>
                   </div>
 
@@ -2142,28 +2399,34 @@ export default function AiScapePage() {
                           referrerPolicy="no-referrer"
                           className="h-full w-full object-cover"
                         />
-                        <div className="absolute right-3 top-3 flex flex-wrap items-center justify-end gap-2">
+                        <div className="absolute inset-x-2 top-2 sm:inset-x-auto sm:right-3 sm:top-3 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
                           <Button
                             type="button"
                             size="sm"
                             variant="subtle"
                             onClick={() => setCameraOpen(true)}
-                            className="bg-white/92 text-[#181C18] shadow-xs hover:bg-white whitespace-nowrap"
+                            className="bg-white/95 text-[#181C18] shadow-xs hover:bg-white min-h-[36px] px-2.5 sm:px-3 whitespace-nowrap"
                           >
-                            <Camera className="h-3.5 w-3.5" />
-                            {activeImageSource === 'camera'
-                              ? 'Retake Photo'
-                              : 'Take Photo'}
+                            <Camera className="h-3.5 w-3.5 shrink-0" />
+                            <span className="sm:hidden">
+                              {activeImageSource === 'camera' ? 'Retake' : 'Camera'}
+                            </span>
+                            <span className="hidden sm:inline">
+                              {activeImageSource === 'camera'
+                                ? 'Retake Photo'
+                                : 'Take Photo'}
+                            </span>
                           </Button>
                           <Button
                             type="button"
                             size="sm"
                             variant="subtle"
                             onClick={() => fileInputRef.current?.click()}
-                            className="bg-white/92 text-[#181C18] shadow-xs hover:bg-white whitespace-nowrap"
+                            className="bg-white/95 text-[#181C18] shadow-xs hover:bg-white min-h-[36px] px-2.5 sm:px-3 whitespace-nowrap"
                           >
-                            <ImagePlus className="h-3.5 w-3.5" />
-                            Change Photo
+                            <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+                            <span className="sm:hidden">Change</span>
+                            <span className="hidden sm:inline">Change Photo</span>
                           </Button>
                           <Button
                             type="button"
@@ -2176,9 +2439,9 @@ export default function AiScapePage() {
                               setActiveImageSource(null);
                               activeUploadedPhotoIdRef.current = null;
                             }}
-                            className="bg-white/92 text-[#181C18] shadow-xs hover:bg-white whitespace-nowrap"
+                            className="bg-white/95 text-[#181C18] shadow-xs hover:bg-white min-h-[36px] px-2.5 sm:px-3 whitespace-nowrap"
                           >
-                            <X className="h-3.5 w-3.5" />
+                            <X className="h-3.5 w-3.5 shrink-0" />
                             Clear
                           </Button>
                         </div>
@@ -2246,11 +2509,11 @@ export default function AiScapePage() {
                                 void sendMessage(
                                   inputValue.trim() ||
                                     selectedSample?.defaultPrompt ||
-                                    `Show me 9 distinct pictorial landscaping layout options at once for this photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor materials, and itemized scaping costs.`,
+                                    `Show me 9 distinct pictorial landscaping layout options at once for this photo in ${activeCity} (${buildEnvironmentPromptSummary(environmentConditions)}) with plants, pots, decor materials, and itemized scaping costs.`,
                                   activeImageDataUrl
                                 )
                               }
-                              className="whitespace-nowrap shrink-0"
+                              className="w-full sm:w-auto min-h-[44px] whitespace-nowrap shrink-0"
                             >
                               <Sparkles className="h-4 w-4" />
                               Start Landscaping · Generate 9 Options
@@ -2357,28 +2620,30 @@ export default function AiScapePage() {
                     </div>
                   )}
 
-                  {/* Environmental Conditions Selector (Icons + Text — plants shown after designs generate) */}
-                  <EnvironmentConditionsSelector
-                    conditions={environmentConditions}
-                    onChange={handleUpdateEnvironmentConditions}
-                    city={activeCity}
-                    hasActivePhoto={Boolean(activeImageDataUrl)}
-                    isSending={isSending}
-                    onGenerateWithConditions={() => {
-                      const envSummary = buildEnvironmentPromptSummary(
-                        environmentConditions
-                      );
-                      const baseRequest = inputValue.trim();
-                      const prompt = activeImageDataUrl
-                        ? baseRequest
-                          ? `${baseRequest} (${envSummary} in ${activeCity})`
-                          : `Show me 9 distinct pictorial landscaping layout options for this space in ${activeCity} suited for ${envSummary}, with plants, pots, decor materials, and itemized scaping costs.`
-                        : baseRequest
-                          ? `${baseRequest} (${envSummary} in ${activeCity})`
-                          : `Create a balcony garden design plan for ${activeCity} suited for ${envSummary}, recommending the best matching plants, pots, soil care materials, and itemized costs.`;
-                      void sendMessage(prompt, activeImageDataUrl || undefined);
+                  {/* Mobile / Tablet Quick Site Settings Trigger (Right panel lives in drawer on <lg) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectorTab('studio');
+                      setMobileInspectorOpen(true);
                     }}
-                  />
+                    className="lg:hidden w-full flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#E4DFD4] bg-white px-4 py-3.5 text-left min-h-[52px] hover:border-[#1B3B2B] transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-xs font-semibold text-[#181C18]">
+                        City &amp; Space Environmental Conditions
+                      </p>
+                      <EnvironmentConditionsStrip
+                        city={activeCity}
+                        lightCondition={activeLightCondition}
+                        conditions={environmentConditions}
+                      />
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1B3B2B] whitespace-nowrap shrink-0">
+                      <PanelRight className="h-4 w-4" />
+                      Edit
+                    </span>
+                  </button>
                 </div>
               ) : (
                 /* Active Conversational Stream with Dynamic Artifact Cards */
@@ -2556,7 +2821,7 @@ export default function AiScapePage() {
           </div>
 
           {/* Sticky Conversational Composer */}
-          <div className="shrink-0 border-t border-[#E4DFD4] bg-[#FAF8F4] px-4 py-3.5 sm:px-8">
+          <div className="shrink-0 border-t border-[#E4DFD4] bg-[#FAF8F4] px-3 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:px-8 sm:py-3.5">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -2717,7 +2982,7 @@ export default function AiScapePage() {
                         ? 'Spoken words appear here — or type e.g. thick tropical look, hanging pots...'
                         : 'Hold mic to speak in any language, or type your ideas here...'
                     }
-                    className="min-h-[44px] max-h-32 flex-1 bg-white/90 text-xs sm:text-sm"
+                    className="min-h-[44px] max-h-32 flex-1 bg-white/90 text-base sm:text-sm"
                   />
 
                   <Button
@@ -2739,7 +3004,7 @@ export default function AiScapePage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B746C]">
+              <div className="hidden sm:flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B746C]">
                 <EnvironmentConditionsStrip
                   city={activeCity}
                   lightCondition={activeLightCondition}
@@ -2754,13 +3019,13 @@ export default function AiScapePage() {
           </div>
         </main>
 
-        {/* Right Side Studio Panel (Desktop) */}
+        {/* Right Side Studio Panel (Desktop — Always Site & Environmental Conditions, no tabs) */}
         <div className="hidden lg:block min-h-0">
           <StudioWorkspacePanel
+            panelMode="site"
+            envSavedToProfile={Boolean(authUser)}
             activeImageDataUrl={activeImageDataUrl}
             hasConversation={messages.length > 0}
-            samples={SAMPLE_SPACES}
-            selectedSampleId={selectedSampleId}
             activeCity={activeCity}
             activeCoordinates={activeCoordinates}
             activeLightCondition={activeLightCondition}
@@ -2774,9 +3039,10 @@ export default function AiScapePage() {
             uploadedPhotos={uploadedPhotos}
             selectedDesigns={selectedDesigns}
             generatedViews={generatedViews}
-            activeTab={inspectorTab}
-            onTabChange={setInspectorTab}
-            onSelectSample={(sample) => void handleLoadSample(sample)}
+            onOpenSaved={() => {
+              setInspectorTab('saved');
+              setMobileInspectorOpen(true);
+            }}
             onCityChange={(city, coords) => {
               setActiveCity(city);
               if (coords !== undefined) {
@@ -2811,28 +3077,35 @@ export default function AiScapePage() {
         </div>
       </div>
 
-      {/* Mobile Slide-Over Inspector */}
+      {/* Slide-Over Drawer for Saved Designs (all screens), Orders (from profile menu), and Mobile Site Settings */}
       {mobileInspectorOpen && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-[#181C18]/40 lg:hidden">
-          <div className="relative h-full w-full max-w-sm bg-[#FAF8F4] shadow-2xl">
-            <button
-              type="button"
-              onClick={() => setMobileInspectorOpen(false)}
-              aria-label="Close site context drawer"
-              className="absolute right-3 top-3 z-10 rounded-lg p-1.5 text-[#5A635B] hover:bg-[#EFECE4]"
-            >
-              <X className="h-4 w-4" />
-            </button>
+        <div
+          className={`fixed inset-0 z-40 flex justify-end bg-[#181C18]/45 backdrop-blur-[1px] ${
+            inspectorTab === 'studio' ? 'lg:hidden' : ''
+          }`}
+          onClick={() => setMobileInspectorOpen(false)}
+        >
+          <div
+            className="relative h-full w-[94vw] max-w-md bg-[#FAF8F4] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <StudioWorkspacePanel
+              panelMode={
+                inspectorTab === 'orders'
+                  ? 'orders'
+                  : inspectorTab === 'saved'
+                    ? 'saved'
+                    : 'site'
+              }
+              envSavedToProfile={Boolean(authUser)}
               activeImageDataUrl={activeImageDataUrl}
               hasConversation={messages.length > 0}
-              samples={SAMPLE_SPACES}
-              selectedSampleId={selectedSampleId}
               activeCity={activeCity}
               activeCoordinates={activeCoordinates}
               activeLightCondition={activeLightCondition}
               environmentConditions={environmentConditions}
               locatingGps={locatingGps}
+              onClose={() => setMobileInspectorOpen(false)}
               inspectedBeforeAfter={inspectedBeforeAfter}
               latestDesignPlan={latestDesignPlan}
               savedDesigns={savedDesigns}
@@ -2841,9 +3114,7 @@ export default function AiScapePage() {
               uploadedPhotos={uploadedPhotos}
               selectedDesigns={selectedDesigns}
               generatedViews={generatedViews}
-              activeTab={inspectorTab}
-              onTabChange={setInspectorTab}
-              onSelectSample={(sample) => void handleLoadSample(sample)}
+              onOpenSaved={() => setInspectorTab('saved')}
               onCityChange={(city, coords) => {
                 setActiveCity(city);
                 if (coords !== undefined) {

@@ -2,10 +2,12 @@ import { NextResponse } from 'next/server';
 import {
   isValidCsrfRequest,
   requireAuth,
+  sanitizeEnvironmentConditions,
   updateUserProfileRecord,
   validateEmailAddress,
 } from '@/lib/server/auth';
 import { buildTemplateText, sendWhatsAppMessage } from '@/lib/server/whatsapp';
+import type { EnvironmentConditions } from '@/lib/types';
 
 export const runtime = 'nodejs';
 
@@ -24,12 +26,14 @@ export async function PATCH(req: Request) {
     name?: unknown;
     email?: unknown;
     whatsappOptIn?: unknown;
+    environmentConditions?: unknown;
   } = {};
   try {
     body = (await req.json()) as {
       name?: unknown;
       email?: unknown;
       whatsappOptIn?: unknown;
+      environmentConditions?: unknown;
     };
   } catch {
     return NextResponse.json(
@@ -42,6 +46,7 @@ export async function PATCH(req: Request) {
     name?: string;
     email?: string | null;
     whatsappOptIn?: boolean;
+    environmentConditions?: EnvironmentConditions;
   } = {};
 
   if (body.name !== undefined) {
@@ -81,6 +86,17 @@ export async function PATCH(req: Request) {
       );
     }
     patch.whatsappOptIn = body.whatsappOptIn;
+  }
+
+  if (body.environmentConditions !== undefined) {
+    const sanitizedEnv = sanitizeEnvironmentConditions(body.environmentConditions);
+    if (!sanitizedEnv) {
+      return NextResponse.json(
+        { error: 'Invalid environmental conditions payload.' },
+        { status: 400 }
+      );
+    }
+    patch.environmentConditions = sanitizedEnv;
   }
 
   const updated = updateUserProfileRecord(authResult.user.id, patch);

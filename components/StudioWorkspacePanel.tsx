@@ -16,21 +16,12 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
-  CloudMoon,
-  CloudSun,
-  Droplet,
-  Droplets,
   ExternalLink,
   Loader2,
   LocateFixed,
   MapPin,
-  PawPrint,
   Sparkles,
-  Sprout,
-  Sun,
-  Sunrise,
   Trash2,
-  Waves,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -41,6 +32,10 @@ import {
   getLastMapAuthError,
   type GmpMapAuthErrorDetail,
 } from '@/components/GmpQuotaGuard';
+import {
+  DEFAULT_ENVIRONMENT_CONDITIONS,
+  EnvironmentalControlsGrid,
+} from '@/components/EnvironmentPlantMatcher';
 import type {
   BeforeAfterArtifact,
   DesignPlanArtifact,
@@ -82,8 +77,8 @@ interface SelectedPlaceState {
 interface StudioWorkspacePanelProps {
   activeImageDataUrl: string | null;
   hasConversation: boolean;
-  samples: SampleSpaceOption[];
-  selectedSampleId: string | null;
+  samples?: SampleSpaceOption[];
+  selectedSampleId?: string | null;
   activeCity: string;
   activeCoordinates?: { lat: number; lng: number } | null;
   activeLightCondition: string;
@@ -97,9 +92,12 @@ interface StudioWorkspacePanelProps {
   uploadedPhotos?: PersistedUploadedPhoto[];
   selectedDesigns?: PersistedSelectedDesign[];
   generatedViews?: PersistedGeneratedView[];
-  activeTab: StudioPanelTab;
-  onTabChange: (tab: StudioPanelTab) => void;
-  onSelectSample: (sample: SampleSpaceOption) => void;
+  activeTab?: StudioPanelTab;
+  panelMode?: 'site' | 'orders' | 'saved';
+  envSavedToProfile?: boolean;
+  onTabChange?: (tab: StudioPanelTab) => void;
+  onOpenSaved?: () => void;
+  onSelectSample?: (sample: SampleSpaceOption) => void;
   onCityChange: (city: string, coords?: { lat: number; lng: number } | null) => void;
   onLightChange: (light: string) => void;
   onEnvironmentChange?: (next: EnvironmentConditions) => void;
@@ -118,15 +116,9 @@ interface StudioWorkspacePanelProps {
   onInspectWorkOrder: (order: DispatchedWorkOrder) => void;
   onLeaveFeedback?: (order: DispatchedWorkOrder) => void;
   onQuickPrompt: (prompt: string) => void;
+  onClose?: () => void;
   isSending?: boolean;
 }
-
-const LIGHT_OPTIONS = [
-  { value: 'low-light', label: 'Low Light', Icon: CloudMoon },
-  { value: 'medium indirect light', label: 'Indirect', Icon: CloudSun },
-  { value: 'morning sun', label: 'Morning', Icon: Sunrise },
-  { value: 'outdoor full sun', label: 'Full Sun', Icon: Sun },
-];
 
 function createSessionToken(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -559,7 +551,7 @@ function CityNeighborhoodSearch({
                 }
               }}
               placeholder="Type city or neighborhood..."
-              className={`text-xs h-9 ${isSearchingPlace || isPredicting ? 'pr-8' : ''}`}
+              className={`text-base sm:text-xs h-11 sm:h-9 ${isSearchingPlace || isPredicting ? 'pr-8' : ''}`}
               autoComplete="off"
             />
             {(isSearchingPlace || isPredicting) && (
@@ -574,6 +566,7 @@ function CityNeighborhoodSearch({
             disabled={locatingGps}
             title="Use current GPS location"
             aria-label="Use current GPS location"
+            className="h-11 w-11 sm:h-9 sm:w-9 shrink-0"
           >
             <LocateFixed
               className={`h-4 w-4 ${locatingGps ? 'animate-pulse text-[#C25E3A]' : ''}`}
@@ -730,8 +723,6 @@ function CityNeighborhoodSearch({
 export function StudioWorkspacePanel({
   activeImageDataUrl,
   hasConversation,
-  samples,
-  selectedSampleId,
   activeCity,
   activeCoordinates = null,
   activeLightCondition,
@@ -745,9 +736,11 @@ export function StudioWorkspacePanel({
   uploadedPhotos = [],
   selectedDesigns = [],
   generatedViews = [],
-  activeTab,
+  activeTab = 'studio',
+  panelMode,
+  envSavedToProfile = false,
   onTabChange,
-  onSelectSample,
+  onOpenSaved,
   onCityChange,
   onLightChange,
   onEnvironmentChange,
@@ -766,141 +759,117 @@ export function StudioWorkspacePanel({
   onInspectWorkOrder,
   onLeaveFeedback,
   onQuickPrompt,
+  onClose,
   isSending = false,
 }: StudioWorkspacePanelProps) {
   const mapsApiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || '';
+  const effectiveEnv: EnvironmentConditions = environmentConditions || {
+    ...DEFAULT_ENVIRONMENT_CONDITIONS,
+    lightCondition: activeLightCondition || 'medium indirect light',
+  };
+  const resolvedMode: 'site' | 'orders' | 'saved' =
+    panelMode ?? (activeTab === 'orders' ? 'orders' : activeTab === 'saved' ? 'saved' : 'site');
 
   return (
     <aside className="flex h-full flex-col border-l border-[#E4DFD4] bg-[#FAF8F4]">
-      {/* Panel Mode Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[#E8E3D9] px-4 py-3.5">
-        <div className="flex items-center gap-0.5 rounded-lg bg-[#EFECE4] p-1">
-          <button
-            type="button"
-            onClick={() => onTabChange('studio')}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-              activeTab === 'studio'
-                ? 'bg-white text-[#1B3B2B] shadow-xs'
-                : 'text-[#5A635B] hover:text-[#181C18]'
-            }`}
-          >
-            Site
-          </button>
-          <button
-            type="button"
-            onClick={() => onTabChange('orders')}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-              activeTab === 'orders'
-                ? 'bg-white text-[#1B3B2B] shadow-xs'
-                : 'text-[#5A635B] hover:text-[#181C18]'
-            }`}
-          >
-            Orders ({workOrders.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => onTabChange('saved')}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-              activeTab === 'saved'
-                ? 'bg-white text-[#1B3B2B] shadow-xs'
-                : 'text-[#5A635B] hover:text-[#181C18]'
-            }`}
-          >
-            Saved ({savedDesigns.length})
-          </button>
-        </div>
+      {/* Clean Mode Header (No Site / Orders / Saved Tabs) */}
+      <div className="flex items-center justify-between gap-2 border-b border-[#E8E3D9] px-4 py-3 sm:px-5 sm:py-3.5">
+        <h2 className="font-display text-base font-medium text-[#181C18] truncate">
+          {resolvedMode === 'orders'
+            ? `Your Orders (${workOrders.length})`
+            : resolvedMode === 'saved'
+              ? `Saved Designs (${savedDesigns.length})`
+              : 'Site & Conditions'}
+        </h2>
 
-        {(inspectedBeforeAfter || latestDesignPlan) && (
-          <Button
-            type="button"
-            size="sm"
-            variant={isCurrentDesignSaved ? 'subtle' : 'outline'}
-            onClick={() => {
-              if (isCurrentDesignSaved) {
-                onTabChange('saved');
-              } else {
-                onSaveCurrentDesign();
-              }
-            }}
-          >
-            {isCurrentDesignSaved ? (
-              <>
-                <BookmarkCheck className="h-3.5 w-3.5 text-[#1B3B2B]" />
-                Saved
-              </>
-            ) : (
-              <>
-                <Bookmark className="h-3.5 w-3.5" />
-                Save
-              </>
-            )}
-          </Button>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {resolvedMode === 'site' && (inspectedBeforeAfter || latestDesignPlan) && (
+            <Button
+              type="button"
+              size="sm"
+              variant={isCurrentDesignSaved ? 'subtle' : 'outline'}
+              onClick={() => {
+                if (isCurrentDesignSaved) {
+                  if (onOpenSaved) {
+                    onOpenSaved();
+                  } else {
+                    onTabChange?.('saved');
+                  }
+                } else {
+                  onSaveCurrentDesign();
+                }
+              }}
+              className="whitespace-nowrap"
+            >
+              {isCurrentDesignSaved ? (
+                <>
+                  <BookmarkCheck className="h-3.5 w-3.5 text-[#1B3B2B]" />
+                  Saved
+                </>
+              ) : (
+                <>
+                  <Bookmark className="h-3.5 w-3.5" />
+                  Save
+                </>
+              )}
+            </Button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={`Close ${resolvedMode === 'orders' ? 'orders' : resolvedMode === 'saved' ? 'saved designs' : 'site settings'} drawer`}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E4DFD4] bg-white text-[#434B44] hover:bg-[#EFECE4] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto p-5 space-y-5">
-        {activeTab === 'studio' ? (
+      <div className="flex-1 overflow-y-auto p-4 sm:p-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] space-y-5">
+        {resolvedMode === 'site' ? (
           <>
-            {/* 2 Sample Places with Sample Prompts */}
-            <section className="space-y-2.5">
-              <div>
-                <h2 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
-                  Sample Places &amp; Prompts
-                </h2>
-                <p className="text-[11px] text-[#6B746C] mt-0.5">
-                  Select a sample to load its photo &amp; pre-fill the prompt box
-                </p>
-              </div>
-              <div className="grid gap-2.5">
-                {samples.map((sample) => {
-                  const isSelected =
-                    selectedSampleId === sample.id && Boolean(activeImageDataUrl);
-                  return (
-                    <button
-                      key={sample.id}
-                      type="button"
-                      onClick={() => onSelectSample(sample)}
-                      className={`group flex flex-col gap-2 overflow-hidden rounded-xl border bg-white p-2.5 text-left transition-all cursor-pointer ${
-                        isSelected
-                          ? 'border-[#1B3B2B] ring-1 ring-[#1B3B2B]/25'
-                          : 'border-[#E4DFD4] hover:border-[#1B3B2B]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="relative h-14 w-20 shrink-0 overflow-hidden rounded-lg bg-[#EAE5DC]">
-                          <img
-                            src={sample.imagePath}
-                            alt={sample.label}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-                          />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1.5">
-                            <p className="text-xs font-semibold text-[#181C18] truncate">
-                              {sample.label}
-                            </p>
-                            {isSelected && (
-                              <Check className="h-3.5 w-3.5 shrink-0 text-[#1B3B2B]" />
-                            )}
-                          </div>
-                          <p className="text-[11px] text-[#6B746C] mt-0.5 line-clamp-1">
-                            {sample.subtitle}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="rounded-lg bg-[#FAF8F4] border border-[#EFECE4] px-2.5 py-2">
-                        <p className="text-[10px] font-semibold uppercase tracking-[0.07em] text-[#6B746C]">
-                          Sample Prompt
-                        </p>
-                        <p className="text-[11px] leading-relaxed text-[#2E362F] mt-0.5">
-                          “{sample.defaultPrompt}”
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
+            {/* Top Unified Card: City or Neighborhood + Space Environmental Conditions */}
+            <section className="space-y-4 rounded-2xl border border-[#E4DFD4] bg-white p-4">
+              <CityNeighborhoodSearch
+                activeCity={activeCity}
+                activeCoordinates={activeCoordinates}
+                locatingGps={locatingGps}
+                mapsApiKey={mapsApiKey}
+                onCityChange={onCityChange}
+                onDetectGps={onDetectGps}
+              />
+
+              <div className="space-y-3 border-t border-[#EFECE4] pt-4">
+                <div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h2 className="font-display text-base font-medium text-[#181C18]">
+                      Space Environmental Conditions
+                    </h2>
+                    {envSavedToProfile && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#1B5E3A] whitespace-nowrap shrink-0">
+                        <Check className="h-3 w-3" />
+                        Saved to profile
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-[#6B746C] mt-0.5">
+                    Set sunlight, watering, care effort, humidity, and pet preferences. After your designs generate, you can pick the exact kinds of plants you want.
+                  </p>
+                </div>
+
+                <EnvironmentalControlsGrid
+                  conditions={effectiveEnv}
+                  compact
+                  onChange={(next) => {
+                    if (next.lightCondition !== effectiveEnv.lightCondition) {
+                      onLightChange(next.lightCondition);
+                    }
+                    onEnvironmentChange?.(next);
+                  }}
+                />
               </div>
             </section>
 
@@ -933,7 +902,7 @@ export function StudioWorkspacePanel({
                       size="sm"
                       variant="primary"
                       disabled={isSending}
-                      className="w-full text-xs whitespace-nowrap"
+                      className="w-full min-h-[40px] text-xs whitespace-nowrap"
                       onClick={() =>
                         onQuickPrompt(
                           `Show me 9 distinct pictorial landscaping layout options at once for my uploaded photo in ${activeCity} (${activeLightCondition}) with plants, pots, decor materials, and itemized scaping costs.`
@@ -947,150 +916,6 @@ export function StudioWorkspacePanel({
                 </div>
               </section>
             )}
-
-            {/* Site Parameters: Google Maps City/Neighborhood Search + Light Condition Icons */}
-            <section className="space-y-4 rounded-2xl border border-[#E4DFD4] bg-white p-4">
-              <CityNeighborhoodSearch
-                activeCity={activeCity}
-                activeCoordinates={activeCoordinates}
-                locatingGps={locatingGps}
-                mapsApiKey={mapsApiKey}
-                onCityChange={onCityChange}
-                onDetectGps={onDetectGps}
-              />
-
-              <div className="space-y-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
-                  <Sun className="h-3.5 w-3.5 text-[#C25E3A]" />
-                  Light Condition
-                </span>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {LIGHT_OPTIONS.map((opt) => {
-                    const active = activeLightCondition === opt.value;
-                    const Icon = opt.Icon;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => onLightChange(opt.value)}
-                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors cursor-pointer ${
-                          active
-                            ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
-                            : 'border-[#E4DFD4] bg-[#FAF8F4] text-[#434B44] hover:border-[#C7C0B2]'
-                        }`}
-                      >
-                        <Icon
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            active ? 'text-[#FAF8F4]' : 'text-[#C25E3A]'
-                          }`}
-                        />
-                        <span className="whitespace-nowrap">{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {environmentConditions && onEnvironmentChange && (
-                <div className="space-y-2.5 border-t border-[#EFECE4] pt-3">
-                  <div className="space-y-1.5">
-                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[#2A302A]">
-                      <Droplets className="h-3.5 w-3.5 text-[#256D85]" />
-                      Watering
-                    </span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(
-                        [
-                          { value: 'low', label: 'Low', Icon: Droplet },
-                          { value: 'moderate', label: 'Medium', Icon: Droplets },
-                          { value: 'high', label: 'High', Icon: Waves },
-                        ] as const
-                      ).map((w) => {
-                        const active = environmentConditions.waterFrequency === w.value;
-                        const WIcon = w.Icon;
-                        return (
-                          <button
-                            key={w.value}
-                            type="button"
-                            onClick={() =>
-                              onEnvironmentChange({
-                                ...environmentConditions,
-                                waterFrequency: active ? 'any' : w.value,
-                              })
-                            }
-                            className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
-                              active
-                                ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
-                                : 'border-[#E4DFD4] bg-[#FAF8F4] text-[#434B44] hover:border-[#C7C0B2]'
-                            }`}
-                          >
-                            <WIcon
-                              className={`h-3 w-3 shrink-0 ${
-                                active ? 'text-white' : 'text-[#256D85]'
-                              }`}
-                            />
-                            <span>{w.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onEnvironmentChange({
-                          ...environmentConditions,
-                          difficulty:
-                            environmentConditions.difficulty === 'beginner'
-                              ? 'any'
-                              : 'beginner',
-                        })
-                      }
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        environmentConditions.difficulty === 'beginner'
-                          ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
-                          : 'border-[#E4DFD4] bg-[#FAF8F4] text-[#434B44] hover:border-[#C7C0B2]'
-                      }`}
-                    >
-                      <Sprout
-                        className={`h-3.5 w-3.5 shrink-0 ${
-                          environmentConditions.difficulty === 'beginner'
-                            ? 'text-white'
-                            : 'text-[#1B3B2B]'
-                        }`}
-                      />
-                      <span>Easy Care</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onEnvironmentChange({
-                          ...environmentConditions,
-                          petSafeOnly: !environmentConditions.petSafeOnly,
-                        })
-                      }
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        environmentConditions.petSafeOnly
-                          ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
-                          : 'border-[#E4DFD4] bg-[#FAF8F4] text-[#434B44] hover:border-[#C7C0B2]'
-                      }`}
-                    >
-                      <PawPrint
-                        className={`h-3.5 w-3.5 shrink-0 ${
-                          environmentConditions.petSafeOnly
-                            ? 'text-white'
-                            : 'text-[#C25E3A]'
-                        }`}
-                      />
-                      <span>Pet Safe</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </section>
 
             {/* Pinned Before/After Preview */}
             {inspectedBeforeAfter && (
@@ -1143,7 +968,7 @@ export function StudioWorkspacePanel({
               </section>
             )}
           </>
-        ) : activeTab === 'orders' ? (
+        ) : resolvedMode === 'orders' ? (
           /* Dispatched Gardener Work Orders */
           <div className="space-y-3">
             {workOrders.length === 0 ? (

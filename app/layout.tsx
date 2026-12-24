@@ -1,8 +1,15 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Fraunces, Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google';
 import { GmpQuotaGuard } from '@/components/GmpQuotaGuard';
 import { FirestoreErrorBoundary } from '@/components/FirestoreErrorBoundary';
 import './globals.css';
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: '#F6F4EE',
+};
 
 const fraunces = Fraunces({
   subsets: ['latin'],
