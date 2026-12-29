@@ -43,6 +43,22 @@ export interface SpeciesWithVendorPricing {
     price: number | null;
     sourceUrl: string;
   }>;
+  matchScore?: number;
+  matchLevel?: 'exact' | 'close' | 'partial';
+  matchesLight?: boolean;
+  matchesWater?: boolean;
+  matchesHumidity?: boolean;
+  matchesDifficulty?: boolean;
+  hasClimateConflict?: boolean;
+}
+
+export interface PlantMatchMeta {
+  exactCount: number;
+  closeCount: number;
+  partialCount: number;
+  totalMatched: number;
+  relaxedFilters: string[];
+  excludedConflicts: number;
 }
 
 export interface PlantFilterCriteria {
@@ -76,27 +92,272 @@ export async function getOrCreateSqlUser(uid: string, email: string) {
   }
 }
 
-function normalizeLightTokens(raw?: string): string[] {
-  if (!raw) return [];
+interface LightPreferenceProfile {
+  primaryToken: string | null;
+  compatibleTokens: string[];
+  severeAvoidTokens: string[];
+  softAvoidTokens: string[];
+}
+
+function analyzeLightPreference(raw?: string): LightPreferenceProfile {
+  if (!raw || !raw.trim()) {
+    return {
+      primaryToken: null,
+      compatibleTokens: [],
+      severeAvoidTokens: [],
+      softAvoidTokens: [],
+    };
+  }
   const lower = raw.toLowerCase();
-  const tokens = new Set<string>();
-  if (lower.includes('low') || lower.includes('shade') || lower.includes('dim') || lower.includes('indoor')) {
-    tokens.add('low_light');
-    tokens.add('bright_indirect');
+  const isFull =
+    lower.includes('full') ||
+    lower.includes('direct') ||
+    lower.includes('west') ||
+    lower.includes('south') ||
+    lower.includes('terrace') ||
+    lower.includes('harsh');
+  const isLow =
+    lower.includes('low') ||
+    lower.includes('shade') ||
+    lower.includes('dim') ||
+    lower.includes('indoor');
+  const isMorning =
+    lower.includes('morning') || lower.includes('east') || lower.includes('partial');
+  const isBrightIndirect =
+    lower.includes('indirect') ||
+    lower.includes('medium') ||
+    lower.includes('filtered') ||
+    lower.includes('bright');
+
+  if (isFull) {
+    return {
+      primaryToken: 'full_sun',
+      compatibleTokens: ['full_sun', 'morning_sun'],
+      severeAvoidTokens: ['full_sun'],
+      softAvoidTokens: ['harsh_afternoon_sun'],
+    };
   }
-  if (lower.includes('indirect') || lower.includes('medium') || lower.includes('filtered') || lower.includes('bright')) {
-    tokens.add('bright_indirect');
-    tokens.add('morning_sun');
+  if (isLow) {
+    return {
+      primaryToken: 'low_light',
+      compatibleTokens: ['low_light', 'bright_indirect'],
+      severeAvoidTokens: ['deep_shade'],
+      softAvoidTokens: [],
+    };
   }
-  if (lower.includes('morning') || lower.includes('east') || lower.includes('partial')) {
-    tokens.add('morning_sun');
-    tokens.add('bright_indirect');
+  if (isMorning) {
+    return {
+      primaryToken: 'morning_sun',
+      compatibleTokens: ['morning_sun', 'bright_indirect'],
+      severeAvoidTokens: ['deep_shade'],
+      softAvoidTokens: [],
+    };
   }
-  if (lower.includes('full') || lower.includes('direct') || lower.includes('west') || lower.includes('south') || lower.includes('terrace') || lower.includes('harsh')) {
-    tokens.add('full_sun');
-    tokens.add('morning_sun');
+  if (isBrightIndirect) {
+    return {
+      primaryToken: 'bright_indirect',
+      compatibleTokens: ['bright_indirect', 'morning_sun'],
+      severeAvoidTokens: [],
+      softAvoidTokens: [],
+    };
   }
-  return Array.from(tokens);
+  return {
+    primaryToken: null,
+    compatibleTokens: [],
+    severeAvoidTokens: [],
+    softAvoidTokens: [],
+  };
+}
+
+function isAdjacentWater(
+  actual: string | null | undefined,
+  desired: 'low' | 'moderate' | 'high'
+): boolean {
+  if (!actual) return false;
+  if (actual === desired) return true;
+  if (actual === 'moderate' && (desired === 'low' || desired === 'high')) return true;
+  if (desired === 'moderate' && (actual === 'low' || actual === 'high')) return true;
+  return false;
+}
+
+function isAdjacentHumidity(
+  actual: string | null | undefined,
+  desired: 'low' | 'medium' | 'high'
+): boolean {
+  if (!actual) return false;
+  if (actual === desired) return true;
+  if (actual === 'medium' && (desired === 'low' || desired === 'high')) return true;
+  if (desired === 'medium' && (actual === 'low' || actual === 'high')) return true;
+  return false;
+}
+
+function scoreSpeciesCompatibility(
+  sp: SpeciesWithVendorPricing,
+  lightProfile: LightPreferenceProfile,
+  criteria: PlantFilterCriteria,
+  lowMaintenanceHint: boolean
+): {
+  scored: SpeciesWithVendorPricing;
+  severeConflict: boolean;
+  lightCompatible: boolean;
+  sortRank: number;
+} {
+  const lightNeeds = sp.lightNeeds || [];
+  const avoids = sp.avoidConditions || [];
+
+  const hasSevereLightAvoid = lightProfile.severeAvoidTokens.some((tok) =>
+    avoids.includes(tok)
+  );
+  const hasSoftLightAvoid = lightProfile.softAvoidTokens.some((tok) =>
+    avoids.includes(tok)
+  );
+
+  let earned = 0;
+  let maxPossible = 0;
+  let matchesLight = true;
+  let matchesWater = true;
+  let matchesHumidity = true;
+  let matchesDifficulty = true;
+  let lightCompatible = true;
+  let severeConflict = hasSevereLightAvoid;
+
+  // 1. Sunlight compatibility (highest weight — never recommend shade ferns for full sun!)
+  if (lightProfile.primaryToken) {
+    maxPossible += 45;
+    const hasPrimary = lightNeeds.includes(lightProfile.primaryToken);
+    const hasCompatible = lightProfile.compatibleTokens.some((t) =>
+      lightNeeds.includes(t)
+    );
+    lightCompatible = hasCompatible && !hasSevereLightAvoid;
+
+    if (hasPrimary && !hasSevereLightAvoid) {
+      earned += 45;
+      matchesLight = true;
+    } else if (hasCompatible && !hasSevereLightAvoid) {
+      earned += hasSoftLightAvoid ? 22 : 34;
+      matchesLight = true;
+    } else {
+      earned += hasSevereLightAvoid ? -30 : 0;
+      matchesLight = false;
+    }
+    if (hasSoftLightAvoid && !hasPrimary) {
+      earned -= 10;
+    }
+  }
+
+  // 2. Watering preference
+  if (criteria.waterFrequency) {
+    maxPossible += 18;
+    const avoidsDry = avoids.includes('dry_soil') || avoids.includes('dry_heat');
+    const avoidsWet = avoids.includes('overwatering') || avoids.includes('waterlogging');
+    if (sp.waterFrequency === criteria.waterFrequency) {
+      earned += 18;
+      matchesWater = true;
+    } else if (isAdjacentWater(sp.waterFrequency, criteria.waterFrequency)) {
+      earned += 10;
+      matchesWater = false;
+    } else {
+      matchesWater = false;
+    }
+    if (criteria.waterFrequency === 'low' && avoidsDry) {
+      earned -= 12;
+      severeConflict = true;
+    } else if (criteria.waterFrequency === 'high' && avoidsWet && sp.waterFrequency === 'low') {
+      earned -= 12;
+    }
+  }
+
+  // 3. Humidity preference
+  if (criteria.humidityNeed) {
+    maxPossible += 15;
+    const avoidsDryAir =
+      avoids.includes('dry_air') ||
+      avoids.includes('dry_heat') ||
+      avoids.includes('dry_drafts');
+    const avoidsHighHum = avoids.includes('high_humidity');
+    if (sp.humidityNeed === criteria.humidityNeed) {
+      earned += 15;
+      matchesHumidity = true;
+    } else if (isAdjacentHumidity(sp.humidityNeed, criteria.humidityNeed)) {
+      earned += 8;
+      matchesHumidity = false;
+    } else {
+      matchesHumidity = false;
+    }
+    if (criteria.humidityNeed === 'low' && avoidsDryAir) {
+      earned -= 18;
+      severeConflict = true;
+    } else if (criteria.humidityNeed === 'high' && avoidsHighHum) {
+      earned -= 18;
+      severeConflict = true;
+    }
+  }
+
+  // 4. Difficulty preference (DB currently contains beginner + intermediate, 0 expert rows)
+  const effectiveDifficulty =
+    criteria.difficulty ?? (lowMaintenanceHint ? 'beginner' : undefined);
+  if (effectiveDifficulty) {
+    maxPossible += 12;
+    if (effectiveDifficulty === 'expert') {
+      if (sp.difficulty === 'expert' || sp.difficulty === 'intermediate') {
+        earned += 12;
+        matchesDifficulty = true;
+      } else {
+        earned += 5;
+        matchesDifficulty = false;
+      }
+    } else if (sp.difficulty === effectiveDifficulty) {
+      earned += 12;
+      matchesDifficulty = true;
+    } else {
+      earned += 4;
+      matchesDifficulty = false;
+    }
+  }
+
+  const normalizedScore =
+    maxPossible > 0
+      ? Math.max(0, Math.min(100, Math.round((earned / maxPossible) * 100)))
+      : 100;
+
+  let matchLevel: 'exact' | 'close' | 'partial';
+  if (
+    !severeConflict &&
+    matchesLight &&
+    matchesWater &&
+    matchesHumidity &&
+    matchesDifficulty
+  ) {
+    matchLevel = 'exact';
+  } else if (!severeConflict && lightCompatible && normalizedScore >= 55) {
+    matchLevel = 'close';
+  } else {
+    matchLevel = 'partial';
+  }
+
+  const sortRank = severeConflict
+    ? 3
+    : matchLevel === 'exact'
+      ? 0
+      : matchLevel === 'close'
+        ? 1
+        : 2;
+
+  return {
+    scored: {
+      ...sp,
+      matchScore: normalizedScore,
+      matchLevel,
+      matchesLight,
+      matchesWater,
+      matchesHumidity,
+      matchesDifficulty,
+      hasClimateConflict: severeConflict,
+    },
+    severeConflict,
+    lightCompatible,
+    sortRank,
+  };
 }
 
 function parseUserConstraints(raw?: string) {
@@ -214,13 +475,16 @@ async function querySpeciesWithPricing(params: {
 }
 
 /**
- * Two-stage SQL + pgvector plant retrieval:
- *  Stage 1: Fast zero-LLM-cost SQL hard filters (light_needs, pet_safe, difficulty, balcony_suitable)
- *  Stage 2: Optional pgvector cosine similarity ranking joined with AVG(vendor_plant_listings.price)
+ * Climate-aware SQL + pgvector plant retrieval:
+ *  - True safety/scope constraints (balcony_suitable, pet_safe, search) are NEVER relaxed.
+ *  - Environmental preferences (light, water, humidity, difficulty) are scored against
+ *    light_needs and avoid_conditions so shade plants are never recommended for full sun
+ *    and rare combinations (e.g. high water / expert care) return ranked climate-safe matches
+ *    instead of empty or mismatched results.
  */
-export async function findCandidatePlantSpecies(
+export async function findCandidatePlantSpeciesWithMeta(
   criteria: PlantFilterCriteria
-): Promise<SpeciesWithVendorPricing[]> {
+): Promise<{ species: SpeciesWithVendorPricing[]; meta: PlantMatchMeta }> {
   try {
     await ensurePlantSpeciesBootstrapped();
 
@@ -229,43 +493,24 @@ export async function findCandidatePlantSpecies(
       `${criteria.constraints || ''} ${criteria.stylePreference || ''}`
     );
     const petSafeOnly = criteria.petSafeOnly ?? parsedConstraints.petSafeOnly;
-    const lightTokens = normalizeLightTokens(criteria.lightCondition);
+    const lightProfile = analyzeLightPreference(criteria.lightCondition);
 
-    const buildWhere = (relaxSoftFilters: boolean): SQL[] => {
-      const clauses: SQL[] = [sql`${plantSpecies.speciesId} <> 'generic_indian_balcony_ornamental'`];
-
-      if (criteria.balconyOnly !== false) {
-        clauses.push(eq(plantSpecies.balconySuitable, true));
-      }
-      if (petSafeOnly) {
-        clauses.push(eq(plantSpecies.petSafe, true));
-      }
-      if (criteria.waterFrequency) {
-        clauses.push(eq(plantSpecies.waterFrequency, criteria.waterFrequency));
-      }
-      if (!relaxSoftFilters && criteria.humidityNeed) {
-        clauses.push(eq(plantSpecies.humidityNeed, criteria.humidityNeed));
-      }
-      if (criteria.difficulty) {
-        clauses.push(eq(plantSpecies.difficulty, criteria.difficulty));
-      } else if (!relaxSoftFilters && parsedConstraints.lowMaintenance) {
-        clauses.push(eq(plantSpecies.difficulty, 'beginner'));
-      }
-      if (!relaxSoftFilters && lightTokens.length > 0) {
-        const arrSql = sql.join(
-          lightTokens.map((t) => sql`${t}`),
-          sql`, `
-        );
-        clauses.push(sql`${plantSpecies.lightNeeds} && ARRAY[${arrSql}]::text[]`);
-      }
-      if (criteria.search && criteria.search.trim()) {
-        const q = `%${criteria.search.trim().toLowerCase()}%`;
-        clauses.push(
-          sql`(LOWER(${plantSpecies.commonName}) LIKE ${q} OR LOWER(${plantSpecies.speciesId}) LIKE ${q} OR LOWER(array_to_string(${plantSpecies.aliases}, ' ')) LIKE ${q})`
-        );
-      }
-      return clauses;
-    };
+    // Strictly enforced SQL safety & scope clauses (never dropped)
+    const whereClauses: SQL[] = [
+      sql`${plantSpecies.speciesId} <> 'generic_indian_balcony_ornamental'`,
+    ];
+    if (criteria.balconyOnly !== false) {
+      whereClauses.push(eq(plantSpecies.balconySuitable, true));
+    }
+    if (petSafeOnly) {
+      whereClauses.push(eq(plantSpecies.petSafe, true));
+    }
+    if (criteria.search && criteria.search.trim()) {
+      const q = `%${criteria.search.trim().toLowerCase()}%`;
+      whereClauses.push(
+        sql`(LOWER(${plantSpecies.commonName}) LIKE ${q} OR LOWER(${plantSpecies.speciesId}) LIKE ${q} OR LOWER(array_to_string(${plantSpecies.aliases}, ' ')) LIKE ${q})`
+      );
+    }
 
     // Only invoke embedding if at least one row in plant_species already has a vector
     const [embeddedCheck] = await db
@@ -286,27 +531,89 @@ export async function findCandidatePlantSpecies(
       queryVector = await embedQueryText(querySummary);
     }
 
-    let results = await querySpeciesWithPricing({
-      whereClauses: buildWhere(false),
+    // Pull the full safety-filtered candidate pool (~100 species max) preserving SQL order (pgvector -> priced -> listings -> name)
+    const pool = await querySpeciesWithPricing({
+      whereClauses,
       queryVector,
       searchText: criteria.search,
-      limit,
+      limit: 200,
     });
 
-    // If strict filters yielded too few plants (e.g. narrow combo), relax soft light/difficulty while preserving pet_safe!
-    if (results.length < 8 && !criteria.search) {
-      results = await querySpeciesWithPricing({
-        whereClauses: buildWhere(true),
-        queryVector,
-        limit,
-      });
+    const scoredEntries = pool.map((sp, idx) => ({
+      ...scoreSpeciesCompatibility(sp, lightProfile, criteria, parsedConstraints.lowMaintenance),
+      sqlOrder: idx,
+    }));
+
+    // Exclude climate-conflicting species (e.g. shade ferns that avoid full_sun) whenever
+    // non-conflicting alternatives exist (unless the user explicitly searched by name).
+    let activePool = scoredEntries;
+    let excludedConflicts = 0;
+    if (!criteria.search?.trim()) {
+      const lightAndSafePool = scoredEntries.filter(
+        (e) => !e.severeConflict && e.lightCompatible
+      );
+      if (lightAndSafePool.length >= 6) {
+        excludedConflicts = scoredEntries.length - lightAndSafePool.length;
+        activePool = lightAndSafePool;
+      } else {
+        const nonConflictPool = scoredEntries.filter((e) => !e.severeConflict);
+        if (nonConflictPool.length >= 1) {
+          excludedConflicts = scoredEntries.length - nonConflictPool.length;
+          activePool = nonConflictPool;
+        }
+      }
     }
 
-    return results;
+    activePool.sort((a, b) => {
+      if (a.sortRank !== b.sortRank) return a.sortRank - b.sortRank;
+      const scoreDiff = (b.scored.matchScore ?? 0) - (a.scored.matchScore ?? 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      return a.sqlOrder - b.sqlOrder;
+    });
+
+    const sliced = activePool.slice(0, limit).map((e) => e.scored);
+    const exactCount = sliced.filter((s) => s.matchLevel === 'exact').length;
+    const closeCount = sliced.filter((s) => s.matchLevel === 'close').length;
+    const partialCount = sliced.filter((s) => s.matchLevel === 'partial').length;
+
+    const relaxedFilters: string[] = [];
+    if (exactCount === 0 && sliced.length > 0) {
+      if (criteria.lightCondition && sliced.every((s) => !s.matchesLight)) {
+        relaxedFilters.push('light');
+      }
+      if (criteria.waterFrequency && sliced.every((s) => !s.matchesWater)) {
+        relaxedFilters.push('water');
+      }
+      if (criteria.humidityNeed && sliced.every((s) => !s.matchesHumidity)) {
+        relaxedFilters.push('humidity');
+      }
+      if (criteria.difficulty && sliced.every((s) => !s.matchesDifficulty)) {
+        relaxedFilters.push('difficulty');
+      }
+    }
+
+    return {
+      species: sliced,
+      meta: {
+        exactCount,
+        closeCount,
+        partialCount,
+        totalMatched: sliced.length,
+        relaxedFilters,
+        excludedConflicts,
+      },
+    };
   } catch (error) {
     console.error('Failed to query plant_species candidates:', error);
     throw new Error('Database query failed. Please try again later.', { cause: error });
   }
+}
+
+export async function findCandidatePlantSpecies(
+  criteria: PlantFilterCriteria
+): Promise<SpeciesWithVendorPricing[]> {
+  const { species } = await findCandidatePlantSpeciesWithMeta(criteria);
+  return species;
 }
 
 export async function getAllSpeciesPricingMap(): Promise<Map<string, SpeciesWithVendorPricing>> {
@@ -402,6 +709,7 @@ export async function syncVendorItemsToSql(
   },
   items: Array<{
     id: string;
+    vendorSku?: string;
     productName: string;
     botanicalName?: string;
     category: string;
@@ -461,6 +769,7 @@ export async function syncVendorItemsToSql(
           .insert(vendorPlantListings)
           .values({
             listingId: item.id,
+            vendorSku: item.vendorSku || null,
             vendorStoreId: store.id,
             speciesId: matched.speciesId,
             productName: item.productName,
@@ -480,6 +789,7 @@ export async function syncVendorItemsToSql(
           .onConflictDoUpdate({
             target: vendorPlantListings.listingId,
             set: {
+              vendorSku: item.vendorSku || null,
               speciesId: matched.speciesId,
               productName: item.productName,
               potOrBagSize: item.potOrBagSize || null,
@@ -498,6 +808,7 @@ export async function syncVendorItemsToSql(
           .insert(vendorSupplyListings)
           .values({
             listingId: item.id,
+            vendorSku: item.vendorSku || null,
             vendorStoreId: store.id,
             productName: item.productName,
             category: cat,
@@ -516,6 +827,7 @@ export async function syncVendorItemsToSql(
           .onConflictDoUpdate({
             target: vendorSupplyListings.listingId,
             set: {
+              vendorSku: item.vendorSku || null,
               productName: item.productName,
               price: priceStr,
               mrp: mrpStr,

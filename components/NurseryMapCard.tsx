@@ -27,6 +27,11 @@ import {
 } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import {
+  clearLastMapAuthError,
+  getLastMapAuthError,
+  type GmpMapAuthErrorDetail,
+} from '@/components/GmpQuotaGuard';
 import type { NurseryMapArtifact, NurseryPlace } from '@/lib/types';
 
 interface NurseryMapCardProps {
@@ -153,6 +158,19 @@ export function NurseryMapCard({ artifact }: NurseryMapCardProps) {
   );
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [mapAuthError, setMapAuthError] =
+    useState<GmpMapAuthErrorDetail | null>(() => getLastMapAuthError());
+
+  useEffect(() => {
+    const handleAuthError = (event: Event) => {
+      const detail = (event as CustomEvent<GmpMapAuthErrorDetail>).detail;
+      setMapAuthError(detail || { reason: 'auth' });
+    };
+    window.addEventListener('gmp-map-auth-error', handleAuthError);
+    return () => {
+      window.removeEventListener('gmp-map-auth-error', handleAuthError);
+    };
+  }, []);
 
   const mapsApiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || '';
   const points = nurseries.map((n) => n.location);
@@ -264,7 +282,7 @@ export function NurseryMapCard({ artifact }: NurseryMapCardProps) {
 
         {/* Interactive Google Map with explicit container height (CF2), mapId (CF9), and mandatory attribution ID */}
         <div className="p-5 pb-3">
-          {mapsApiKey ? (
+          {mapsApiKey && !mapAuthError ? (
             <div className="h-[320px] w-full overflow-hidden rounded-xl border border-[#E4DFD4] bg-[#EFECE4]">
               <APIProvider apiKey={mapsApiKey} libraries={['marker']}>
                 <GoogleMap
@@ -292,6 +310,36 @@ export function NurseryMapCard({ artifact }: NurseryMapCardProps) {
                   ))}
                 </GoogleMap>
               </APIProvider>
+            </div>
+          ) : mapAuthError ? (
+            <div className="rounded-xl border border-[#E4DFD4] bg-[#FAF8F4] px-4 py-3 text-xs text-[#4E574F] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-[#181C18]">
+                  Inline map preview blocked by API key restriction
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearLastMapAuthError();
+                    setMapAuthError(null);
+                  }}
+                  className="text-xs font-semibold text-[#1B3B2B] hover:underline cursor-pointer shrink-0"
+                >
+                  Retry map
+                </button>
+              </div>
+              {mapAuthError.reason === 'referer' && (
+                <p className="text-[11px] leading-relaxed text-[#6B746C]">
+                  Allow{' '}
+                  <span className="font-mono text-[#2A302A]">
+                    {typeof window !== 'undefined'
+                      ? `${window.location.origin}/*`
+                      : 'your app URL'}
+                  </span>{' '}
+                  under HTTP referrers in Google Cloud Credentials to view the
+                  inline map. Use the store links below to open in Google Maps.
+                </p>
+              )}
             </div>
           ) : (
             <div className="flex h-[220px] w-full items-center justify-center rounded-xl border border-dashed border-[#D6D0C4] bg-[#FAF8F4] px-6 text-center text-xs text-[#5B635C]">

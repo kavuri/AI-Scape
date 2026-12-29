@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
-  findCandidatePlantSpecies,
+  findCandidatePlantSpeciesWithMeta,
   getPlantSpeciesStats,
 } from '@/src/db/plantSpeciesService.ts';
 
@@ -37,8 +37,8 @@ export async function GET(req: Request) {
         ? difficultyParam
         : undefined;
 
-    const [species, stats] = await Promise.all([
-      findCandidatePlantSpecies({
+    const [result, stats] = await Promise.all([
+      findCandidatePlantSpeciesWithMeta({
         search,
         lightCondition,
         petSafeOnly,
@@ -52,7 +52,8 @@ export async function GET(req: Request) {
     ]);
 
     return NextResponse.json({
-      species,
+      species: result.species,
+      matchMeta: result.meta,
       stats,
       downloadUrl: '/api/plant-species/download',
     });

@@ -64,6 +64,22 @@ export interface MatchedSpeciesCard {
   vendorListingCount: number;
   pricedListingCount: number;
   avgVendorPrice: number | null;
+  matchScore?: number;
+  matchLevel?: 'exact' | 'close' | 'partial';
+  matchesLight?: boolean;
+  matchesWater?: boolean;
+  matchesHumidity?: boolean;
+  matchesDifficulty?: boolean;
+  hasClimateConflict?: boolean;
+}
+
+interface PlantMatchMeta {
+  exactCount: number;
+  closeCount: number;
+  partialCount: number;
+  totalMatched: number;
+  relaxedFilters: string[];
+  excludedConflicts: number;
 }
 
 export const DEFAULT_ENVIRONMENT_CONDITIONS: EnvironmentConditions = {
@@ -761,6 +777,7 @@ export function DesignPlantPicker({
   onApplySelectedToDesign,
 }: DesignPlantPickerProps) {
   const [species, setSpecies] = useState<MatchedSpeciesCard[]>([]);
+  const [matchMeta, setMatchMeta] = useState<PlantMatchMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeKind, setActiveKind] = useState<PlantKindFilter>('all');
@@ -778,7 +795,7 @@ export function DesignPlantPicker({
         const qs = new URLSearchParams();
         qs.set('light', conditions.lightCondition);
         qs.set('balconyOnly', 'true');
-        qs.set('limit', '36');
+        qs.set('limit', '60');
         if (conditions.waterFrequency !== 'any') {
           qs.set('water', conditions.waterFrequency);
         }
@@ -799,9 +816,13 @@ export function DesignPlantPicker({
         if (!res.ok) {
           throw new Error('Could not load matching plants.');
         }
-        const data = (await res.json()) as { species?: MatchedSpeciesCard[] };
+        const data = (await res.json()) as {
+          species?: MatchedSpeciesCard[];
+          matchMeta?: PlantMatchMeta;
+        };
         if (active) {
           setSpecies(Array.isArray(data.species) ? data.species : []);
+          setMatchMeta(data.matchMeta ?? null);
         }
       } catch (err) {
         if (active && !(err instanceof DOMException && err.name === 'AbortError')) {
@@ -900,12 +921,25 @@ export function DesignPlantPicker({
       </div>
 
       {/* Active Environmental Conditions (Icons + Text) */}
-      <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        <EnvironmentConditionsStrip conditions={conditions} city={city} />
-        <span className="font-mono-tabular text-[11px] text-[#6B746C] whitespace-nowrap">
-          {loading ? 'Loading…' : `${filteredSpecies.length} species shown`}
-          {selectedPlantIds.length > 0 && ` · ${selectedPlantIds.length} selected`}
-        </span>
+      <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] px-3.5 py-2.5 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <EnvironmentConditionsStrip conditions={conditions} city={city} />
+          <span className="font-mono-tabular text-[11px] text-[#6B746C] whitespace-nowrap">
+            {loading ? 'Loading…' : `${filteredSpecies.length} species shown`}
+            {selectedPlantIds.length > 0 && ` · ${selectedPlantIds.length} selected`}
+          </span>
+        </div>
+        {!loading && matchMeta && matchMeta.exactCount === 0 && matchMeta.totalMatched > 0 && (
+          <p className="text-[11px] text-[#5B635C]">
+            Showing closest{' '}
+            {conditions.petSafeOnly ? 'pet-safe ' : ''}
+            climate-compatible plants for {getLightLabel(conditions.lightCondition)}
+            {matchMeta.relaxedFilters.length > 0
+              ? ` (broadened ${matchMeta.relaxedFilters.join(', ')} preference to include thriving alternatives)`
+              : ''}
+            .
+          </p>
+        )}
       </div>
 
       {/* Optional Expandable Environmental Controls */}
@@ -972,7 +1006,9 @@ export function DesignPlantPicker({
       ) : filteredSpecies.length === 0 ? (
         <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] px-4 py-5 text-center space-y-2">
           <p className="text-xs font-medium text-[#2A302A]">
-            No plants matched that kind under the current environmental filters.
+            {activeKind !== 'all'
+              ? `No ${PLANT_KIND_OPTIONS.find((k) => k.id === activeKind)?.label.toLowerCase() ?? 'matching'} plants in this ${getLightLabel(conditions.lightCondition).toLowerCase()} selection.`
+              : 'No plants matched the active conditions.'}
           </p>
           <div className="flex items-center justify-center gap-3">
             {activeKind !== 'all' && (
@@ -981,7 +1017,7 @@ export function DesignPlantPicker({
                 onClick={() => setActiveKind('all')}
                 className="text-xs font-semibold text-[#1B3B2B] hover:underline cursor-pointer"
               >
-                Show all plant kinds
+                Show all plant kinds ({kindCounts.all})
               </button>
             )}
             {onChangeConditions && (
@@ -1031,6 +1067,23 @@ export function DesignPlantPicker({
                         ) : (
                           <p className="font-mono-tabular text-[11px] text-[#6B746C]">
                             {sp.vendorListingCount.toLocaleString('en-IN')} listings
+                          </p>
+                        )}
+                        {sp.matchLevel && (
+                          <p
+                            className={`text-[10px] font-medium ${
+                              sp.matchLevel === 'exact'
+                                ? 'text-[#216342]'
+                                : sp.matchLevel === 'close'
+                                  ? 'text-[#5A635B]'
+                                  : 'text-[#8C6D46]'
+                            }`}
+                          >
+                            {sp.matchLevel === 'exact'
+                              ? 'Exact match'
+                              : sp.matchLevel === 'close'
+                                ? 'Close fit'
+                                : 'Alternative'}
                           </p>
                         )}
                       </div>

@@ -81,6 +81,7 @@ export const vendorPlantListings = pgTable(
   'vendor_plant_listings',
   {
     listingId: text('listing_id').primaryKey(),
+    vendorSku: text('vendor_sku'),
     vendorStoreId: text('vendor_store_id')
       .notNull()
       .references(() => vendorStores.storeId, { onDelete: 'cascade' }),
@@ -106,6 +107,7 @@ export const vendorPlantListings = pgTable(
     index('idx_vendor_plant_listings_species_id').on(table.speciesId),
     index('idx_vendor_plant_listings_store_id').on(table.vendorStoreId),
     index('idx_vendor_plant_listings_price').on(table.speciesId, table.price),
+    index('idx_vendor_plant_listings_vendor_sku').on(table.vendorStoreId, table.vendorSku),
   ]
 );
 
@@ -113,6 +115,7 @@ export const vendorSupplyListings = pgTable(
   'vendor_supply_listings',
   {
     listingId: text('listing_id').primaryKey(),
+    vendorSku: text('vendor_sku'),
     vendorStoreId: text('vendor_store_id')
       .notNull()
       .references(() => vendorStores.storeId, { onDelete: 'cascade' }),
@@ -136,6 +139,7 @@ export const vendorSupplyListings = pgTable(
   (table) => [
     index('idx_vendor_supply_listings_store_id').on(table.vendorStoreId),
     index('idx_vendor_supply_listings_category').on(table.category),
+    index('idx_vendor_supply_listings_vendor_sku').on(table.vendorStoreId, table.vendorSku),
   ]
 );
 

@@ -49,12 +49,19 @@ function installMapsAuthListeners() {
 
     if (msg.includes('RefererNotAllowedMapError')) {
       dispatchMapAuthError({ reason: 'referer' });
+      console.warn(
+        '[AI Scape Maps] Embedded map blocked by API key HTTP referrer restriction:',
+        msg
+      );
+      return;
     } else if (
       msg.includes('InvalidKeyMapError') ||
       msg.includes('ApiNotActivatedMapError') ||
       msg.includes('ApiProjectMapError')
     ) {
       dispatchMapAuthError({ reason: 'auth' });
+      console.warn('[AI Scape Maps] Embedded map configuration warning:', msg);
+      return;
     }
 
     origError.apply(console, args);

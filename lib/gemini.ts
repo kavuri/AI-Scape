@@ -35,7 +35,10 @@ function formatSpeciesCatalogForPrompt(candidates: SpeciesWithVendorPricing[]): 
     const care = sp.careGuide?.indianClimateNotes
       ? ` care="${sp.careGuide.indianClimateNotes}"`
       : '';
-    return `- species_id="${sp.speciesId}" | name="${sp.commonName}"${aliases ? ` (aliases: ${aliases})` : ''} | light=[${light}]${avoid}${zones} | water=${sp.waterFrequency || 'moderate'} | humidity=${sp.humidityNeed || 'medium'} | ${petLabel} | difficulty=${sp.difficulty || 'beginner'} | ${priceInfo}${care}`;
+    const matchTag = sp.matchLevel
+      ? ` match=${sp.matchLevel}${typeof sp.matchScore === 'number' ? `(${sp.matchScore}%)` : ''}`
+      : '';
+    return `- species_id="${sp.speciesId}" | name="${sp.commonName}"${aliases ? ` (aliases: ${aliases})` : ''} | light=[${light}]${avoid}${zones} | water=${sp.waterFrequency || 'moderate'} | humidity=${sp.humidityNeed || 'medium'} | ${petLabel} | difficulty=${sp.difficulty || 'beginner'}${matchTag} | ${priceInfo}${care}`;
   });
   return [
     'APPROVED PLANT SPECIES CATALOG (from plant_species database — EVERY recommended plant MUST come from this list and include its exact speciesId):',

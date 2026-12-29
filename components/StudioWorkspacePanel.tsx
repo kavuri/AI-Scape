@@ -722,16 +722,36 @@ function CityNeighborhoodSearch({
                   </button>
                 </div>
                 {mapAuthError.reason === 'referer' && (
-                  <p className="text-[10px] leading-relaxed text-[#6B746C]">
-                    Embedded map preview is blocked by your Maps API key&apos;s
-                    HTTP referrer restriction. Allow{' '}
-                    <span className="font-mono text-[#2A302A]">
-                      {typeof window !== 'undefined'
-                        ? `${window.location.origin}/*`
-                        : 'your app URL'}
-                    </span>{' '}
-                    in Google Cloud Credentials to view the inline map.
-                  </p>
+                  <div className="space-y-1.5">
+                    <p className="text-[10px] leading-relaxed text-[#6B746C]">
+                      Inline map is blocked by your Maps API key&apos;s HTTP
+                      referrer restriction. Add this URL under{' '}
+                      <span className="font-medium text-[#2A302A]">
+                        Website restrictions
+                      </span>{' '}
+                      in Google Cloud Credentials:
+                    </p>
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[#DFD9CC] bg-white px-2 py-1.5">
+                      <code className="text-[10px] font-mono text-[#181C18] truncate">
+                        {typeof window !== 'undefined'
+                          ? `${window.location.origin}/*`
+                          : 'https://your-app-url/*'}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof window !== 'undefined' && navigator.clipboard) {
+                            void navigator.clipboard
+                              .writeText(`${window.location.origin}/*`)
+                              .catch(() => {});
+                          }
+                        }}
+                        className="shrink-0 text-[10px] font-semibold text-[#1B3B2B] hover:underline cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             ) : null}
