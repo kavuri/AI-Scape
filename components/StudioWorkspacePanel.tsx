@@ -13,6 +13,7 @@ import {
   Bookmark,
   BookmarkCheck,
   Calendar,
+  Camera,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -20,6 +21,7 @@ import {
   Loader2,
   LocateFixed,
   MapPin,
+  Ruler,
   Search,
   Sparkles,
   Trash2,
@@ -39,6 +41,14 @@ import {
   WeatherAutoHintStrip,
   type AutoFilledEnvField,
 } from '@/components/EnvironmentPlantMatcher';
+import {
+  FEET_PER_METER,
+  buildSpaceDimensions,
+  computeSpacePlantingGuidance,
+  formatArea,
+  formatLength,
+  roundDim,
+} from '@/lib/spaceSizing';
 import type {
   BeforeAfterArtifact,
   DesignPlanArtifact,
@@ -49,6 +59,7 @@ import type {
   PersistedSelectedDesign,
   PersistedUploadedPhoto,
   SavedDesignSnapshot,
+  SpaceDimensions,
   WeatherEnvironmentSnapshot,
 } from '@/lib/types';
 
@@ -87,6 +98,7 @@ interface StudioWorkspacePanelProps {
   activeCoordinates?: { lat: number; lng: number } | null;
   activeLightCondition: string;
   environmentConditions?: EnvironmentConditions;
+  spaceDimensions?: SpaceDimensions | null;
   locatingGps: boolean;
   inspectedBeforeAfter: BeforeAfterArtifact | null;
   latestDesignPlan: DesignPlanArtifact | null;
@@ -111,6 +123,8 @@ interface StudioWorkspacePanelProps {
   onLocationSelected?: (city: string, coords?: { lat: number; lng: number } | null) => void;
   onLightChange: (light: string) => void;
   onEnvironmentChange?: (next: EnvironmentConditions) => void;
+  onSpaceDimensionsChange?: (next: SpaceDimensions | null) => void;
+  onOpenMeasureModal?: () => void;
   onDetectGps: () => void;
   onClearImage: () => void;
   isCurrentDesignSaved?: boolean;
@@ -786,6 +800,7 @@ export function StudioWorkspacePanel({
   activeCoordinates = null,
   activeLightCondition,
   environmentConditions,
+  spaceDimensions = null,
   locatingGps,
   inspectedBeforeAfter,
   latestDesignPlan,
@@ -809,6 +824,8 @@ export function StudioWorkspacePanel({
   onLocationSelected,
   onLightChange,
   onEnvironmentChange,
+  onSpaceDimensionsChange,
+  onOpenMeasureModal,
   onDetectGps,
   onClearImage,
   isCurrentDesignSaved = false,
@@ -945,6 +962,138 @@ export function StudioWorkspacePanel({
                     onEnvironmentChange?.(next);
                   }}
                 />
+              </div>
+
+              {/* Space Dimensions & Camera Measure Section */}
+              <div className="space-y-2.5 border-t border-[#EFECE4] pt-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="flex items-center gap-1.5 font-display text-sm font-medium text-[#181C18]">
+                      <Ruler className="h-3.5 w-3.5 text-[#1B3B2B] shrink-0" />
+                      Space Dimensions
+                    </h3>
+                    <p className="text-[11px] leading-relaxed text-[#6B746C] mt-0.5">
+                      Used with conditions to size pot &amp; plant counts accurately.
+                    </p>
+                  </div>
+                  {spaceDimensions && onSpaceDimensionsChange && (
+                    <button
+                      type="button"
+                      onClick={() => onSpaceDimensionsChange(null)}
+                      className="text-[11px] text-[#7A827A] hover:text-[#B9382C] cursor-pointer shrink-0"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {spaceDimensions ? (() => {
+                  const u = spaceDimensions.displayUnit;
+                  const g = computeSpacePlantingGuidance(spaceDimensions);
+                  const displayVal = (ft: number | null) => {
+                    if (ft === null) return '';
+                    return u === 'm'
+                      ? String(roundDim(ft / FEET_PER_METER, 2))
+                      : String(roundDim(ft, 1));
+                  };
+                  const commitInline = (
+                    field: 'lengthFt' | 'widthFt' | 'heightFt',
+                    rawStr: string
+                  ) => {
+                    if (!onSpaceDimensionsChange) return;
+                    if (field === 'heightFt' && !rawStr.trim()) {
+                      const updated = buildSpaceDimensions({
+                        lengthFt: spaceDimensions.lengthFt,
+                        widthFt: spaceDimensions.widthFt,
+                        heightFt: null,
+                        displayUnit: u,
+                        method: 'manual',
+                      });
+                      if (updated) onSpaceDimensionsChange(updated);
+                      return;
+                    }
+                    const parsed = Number(rawStr);
+                    if (!Number.isFinite(parsed) || parsed <= 0) return;
+                    const ft = u === 'm' ? parsed * FEET_PER_METER : parsed;
+                    const updated = buildSpaceDimensions({
+                      lengthFt: field === 'lengthFt' ? ft : spaceDimensions.lengthFt,
+                      widthFt: field === 'widthFt' ? ft : spaceDimensions.widthFt,
+                      heightFt: field === 'heightFt' ? ft : spaceDimensions.heightFt,
+                      displayUnit: u,
+                      method: 'manual',
+                    });
+                    if (updated) onSpaceDimensionsChange(updated);
+                  };
+                  return (
+                    <div className="space-y-2 rounded-xl border border-[#DCE6DF] bg-[#F3F7F4] p-3">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-[#1B3B2B] tabular-nums">
+                          {formatArea(spaceDimensions.areaSqFt, u)} ·{' '}
+                          {spaceDimensions.method === 'ar_webxr'
+                            ? 'AR Measured'
+                            : spaceDimensions.method === 'camera_scale'
+                              ? 'Camera Measured'
+                              : 'Manual'}
+                        </span>
+                        <span className="text-[#4F6357] tabular-nums">
+                          {formatLength(spaceDimensions.lengthFt, u)} ×{' '}
+                          {formatLength(spaceDimensions.widthFt, u)}
+                          {spaceDimensions.heightFt !== null
+                            ? ` × ${formatLength(spaceDimensions.heightFt, u)}`
+                            : ''}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {([
+                          { key: 'lengthFt', label: `L (${u})`, val: displayVal(spaceDimensions.lengthFt) },
+                          { key: 'widthFt', label: `W (${u})`, val: displayVal(spaceDimensions.widthFt) },
+                          { key: 'heightFt', label: `H (${u})`, val: displayVal(spaceDimensions.heightFt) },
+                        ] as const).map((fld) => (
+                          <div key={fld.key}>
+                            <label className="mb-0.5 block text-[10px] font-medium text-[#4F6357]">
+                              {fld.label}
+                            </label>
+                            <Input
+                              key={`${fld.key}-${fld.val}-${u}`}
+                              type="number"
+                              step="0.1"
+                              min="0.5"
+                              inputMode="decimal"
+                              defaultValue={fld.val}
+                              placeholder={fld.key === 'heightFt' ? 'opt.' : ''}
+                              onBlur={(e) => commitInline(fld.key, e.target.value)}
+                              className="h-8 bg-white px-2 text-xs tabular-nums"
+                            />
+                          </div>
+                        ))}
+                      </div>
+
+                      <p className="text-[11px] leading-snug text-[#2D4538]">
+                        Fits ~<strong className="text-[#1B3B2B]">{g.totalPlantsMin}–{g.totalPlantsMax} plants</strong>{' '}
+                        ({g.floorPotsMin}–{g.floorPotsMax} floor pots, {g.railingPlantersMin}–{g.railingPlantersMax} railing
+                        {g.hangingBasketsMax > 0 ? `, ${g.hangingBasketsMin}–${g.hangingBasketsMax} hanging` : ''}).
+                      </p>
+                    </div>
+                  );
+                })() : (
+                  <p className="rounded-xl border border-dashed border-[#D8D1C4] bg-[#FAF8F4] px-3 py-2 text-[11px] text-[#6B746C]">
+                    No measurements saved yet — measure with your camera so proposals match your real space.
+                  </p>
+                )}
+
+                {onOpenMeasureModal && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={spaceDimensions ? 'outline' : 'subtle'}
+                    onClick={onOpenMeasureModal}
+                    className="w-full min-h-[40px] text-xs"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    {spaceDimensions ? 'Remeasure with Camera' : 'Measure Space with Camera'}
+                  </Button>
+                )}
               </div>
             </section>
 

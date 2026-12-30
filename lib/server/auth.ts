@@ -5,6 +5,7 @@ import type {
   AuthenticatedUser,
   DevTestAccountPreview,
   EnvironmentConditions,
+  SpaceDimensions,
   UserRole,
 } from '@/lib/types';
 
@@ -616,6 +617,7 @@ export function updateUserProfileRecord(
     email?: string | null;
     whatsappOptIn?: boolean;
     environmentConditions?: EnvironmentConditions;
+    spaceDimensions?: SpaceDimensions | null;
   }
 ): AuthenticatedUser | null {
   const state = getAuthState();
@@ -638,6 +640,9 @@ export function updateUserProfileRecord(
       : {}),
     ...(patch.environmentConditions
       ? { environmentConditions: patch.environmentConditions }
+      : {}),
+    ...(patch.spaceDimensions !== undefined
+      ? { spaceDimensions: patch.spaceDimensions }
       : {}),
     updatedAt: new Date().toISOString(),
   };

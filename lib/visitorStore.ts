@@ -18,6 +18,10 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { handleFirestoreError, OperationType } from '@/lib/firestoreErrors';
+import {
+  areSpaceDimensionsEqual,
+  sanitizeSpaceDimensions,
+} from '@/lib/spaceSizing';
 import type {
   BeforeAfterArtifact,
   ChatArtifact,
@@ -32,6 +36,7 @@ import type {
   PersistedSelectedDesign,
   PersistedUploadedPhoto,
   SavedDesignSnapshot,
+  SpaceDimensions,
 } from '@/lib/types';
 
 // Schema constraints synchronized verbatim with firebase-blueprint.json & firestore.rules
@@ -58,6 +63,7 @@ export interface VisitorSessionInfo {
   city: string;
   coordinates: { lat: number; lng: number } | null;
   lightCondition: ValidLightCondition;
+  spaceDimensions: SpaceDimensions | null;
   isReturningVisitor: boolean;
 }
 
@@ -522,6 +528,7 @@ export async function initVisitorSession(defaults: {
       city: defaultCity,
       coordinates: defaultCoords,
       lightCondition: defaultLight,
+      spaceDimensions: null,
       isReturningVisitor: false,
     };
   }
@@ -534,6 +541,7 @@ export async function initVisitorSession(defaults: {
   const persistedLight = normalizeLightCondition(
     typeof data.lightCondition === 'string' ? data.lightCondition : defaultLight
   );
+  const persistedDims = sanitizeSpaceDimensions(data.spaceDimensions);
 
   try {
     await updateDoc(visitorRef, {
@@ -559,12 +567,13 @@ export async function initVisitorSession(defaults: {
     city: persistedCity,
     coordinates: persistedCoords,
     lightCondition: persistedLight,
+    spaceDimensions: persistedDims,
     isReturningVisitor: true,
   };
 }
 
 /**
- * Updates the visitor's active location, coordinates, and light preferences.
+ * Updates the visitor's active location, coordinates, light, and space dimension preferences.
  */
 export async function syncVisitorSiteContext(
   visitorId: string,
@@ -572,15 +581,26 @@ export async function syncVisitorSiteContext(
     city: string;
     coordinates: { lat: number; lng: number } | null;
     lightCondition: string;
+    spaceDimensions?: SpaceDimensions | null;
   }
 ): Promise<void> {
   if (!VISITOR_ID_REGEX.test(visitorId)) return;
   const visitorPath = `visitors/${visitorId}`;
+  const dimsPatch =
+    context.spaceDimensions !== undefined
+      ? {
+          spaceDimensions:
+            context.spaceDimensions === null
+              ? null
+              : sanitizeSpaceDimensions(context.spaceDimensions),
+        }
+      : {};
   try {
     await updateDoc(doc(db, 'visitors', visitorId), {
       city: clampStr(context.city, 160, 'Bengaluru, India'),
       coordinates: normalizeCoordinates(context.coordinates),
       lightCondition: normalizeLightCondition(context.lightCondition),
+      ...dimsPatch,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -1947,6 +1967,7 @@ export async function getAccountProfileFromDb(
   accountId: string
 ): Promise<{
   environmentConditions: EnvironmentConditions | null;
+  spaceDimensions: SpaceDimensions | null;
 } | null> {
   if (!VISITOR_ID_REGEX.test(visitorId) || !accountId) return null;
   const docId = sanitizeDocId(accountId, 'acct');
@@ -1957,6 +1978,7 @@ export async function getAccountProfileFromDb(
     const data = snap.data();
     return {
       environmentConditions: normalizeEnvConditions(data.environmentConditions),
+      spaceDimensions: sanitizeSpaceDimensions(data.spaceDimensions),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, docPath);
@@ -1966,7 +1988,8 @@ export async function getAccountProfileFromDb(
 
 /**
  * Persists or updates the authenticated persona profile snapshot (including
- * customer invoice email, WhatsApp opt-in, and default environmental conditions)
+ * customer invoice email, WhatsApp opt-in, default environmental conditions,
+ * and saved measured space dimensions)
  * under /visitors/{visitorId}/accountProfiles/{accountId}.
  */
 export async function saveAccountProfileToDb(
@@ -1980,6 +2003,7 @@ export async function saveAccountProfileToDb(
     emailVerified: boolean;
     whatsappOptIn: boolean;
     environmentConditions?: EnvironmentConditions;
+    spaceDimensions?: SpaceDimensions | null;
   }
 ): Promise<void> {
   if (!VISITOR_ID_REGEX.test(visitorId) || !user.id) return;
@@ -1998,20 +2022,30 @@ export async function saveAccountProfileToDb(
       const nextEnv = user.environmentConditions
         ? normalizeEnvConditions(user.environmentConditions)
         : undefined;
+      const nextDims =
+        user.spaceDimensions === undefined
+          ? undefined
+          : user.spaceDimensions === null
+            ? null
+            : sanitizeSpaceDimensions(user.spaceDimensions);
 
       try {
         const existingSnap = await getDoc(docRef);
         if (existingSnap.exists()) {
           const cur = existingSnap.data();
           const curEnv = normalizeEnvConditions(cur.environmentConditions);
+          const curDims = sanitizeSpaceDimensions(cur.spaceDimensions);
           const envUnchanged =
             nextEnv === undefined || areEnvConditionsEqual(curEnv, nextEnv);
+          const dimsUnchanged =
+            nextDims === undefined || areSpaceDimensionsEqual(curDims, nextDims);
           if (
             cur.name === nextName &&
             (cur.email ?? null) === nextEmail &&
             Boolean(cur.emailVerified) === nextEmailVerified &&
             Boolean(cur.whatsappOptIn) === nextWhatsappOptIn &&
-            envUnchanged
+            envUnchanged &&
+            dimsUnchanged
           ) {
             return;
           }
@@ -2021,6 +2055,7 @@ export async function saveAccountProfileToDb(
             emailVerified: nextEmailVerified,
             whatsappOptIn: nextWhatsappOptIn,
             ...(nextEnv !== undefined ? { environmentConditions: nextEnv } : {}),
+            ...(nextDims !== undefined ? { spaceDimensions: nextDims } : {}),
             updatedAt: serverTimestamp(),
           });
         } else {
@@ -2035,6 +2070,7 @@ export async function saveAccountProfileToDb(
             emailVerified: nextEmailVerified,
             whatsappOptIn: nextWhatsappOptIn,
             ...(nextEnv ? { environmentConditions: nextEnv } : {}),
+            ...(nextDims ? { spaceDimensions: nextDims } : {}),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });

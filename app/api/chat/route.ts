@@ -7,10 +7,15 @@ import {
   formatGeminiError,
   getGeminiClient,
 } from '@/lib/gemini';
+import {
+  buildSpaceSizingPromptBlock,
+  sanitizeSpaceDimensions,
+} from '@/lib/spaceSizing';
 import type {
   ChatArtifact,
   ChatHistoryTurn,
   EnvironmentConditions,
+  SpaceDimensions,
   ToolExecutionTrace,
 } from '@/lib/types';
 
@@ -26,6 +31,7 @@ interface ChatRequestBody {
   activeCity?: string;
   activeLightCondition?: string;
   environmentConditions?: EnvironmentConditions;
+  spaceDimensions?: SpaceDimensions | null;
 }
 
 const generateLandscapeOptionsDeclaration: FunctionDeclaration = {
@@ -130,7 +136,10 @@ export async function POST(req: Request) {
       '- Whenever an active photo IS uploaded and the user asks for "options", "ideas", "landscaping", "makeover", "decorate", "plants and pots", or "more options", ALWAYS call generateLandscapeOptions — NEVER answer with only generateDesignPlan (tabular text) when a photo is uploaded!',
       '- If the user asks for pictorial options on their space but no photo has been uploaded yet, politely ask them to upload a photo in the center canvas / Upload Photo button (or choose a sample space from the side panel).',
       '- Keep conversational text crisp (2-3 sentences) because rich interactive pictorial cards, cost breakdowns, and booking flows render directly below your message.',
-      `- Current workspace context: ${body.activeImageBase64 ? 'A space photo IS uploaded and ready for generateLandscapeOptions (9 pictorial layout options) or editBalconyImage.' : 'No photo is uploaded yet.'} Default city hint: ${body.activeCity || 'Bengaluru, India'}. Default light hint: ${body.activeLightCondition || 'medium indirect light'}.`,
+      `- Current workspace context: ${body.activeImageBase64 ? 'A space photo IS uploaded and ready for generateLandscapeOptions (9 pictorial layout options) or editBalconyImage.' : 'No photo is uploaded yet.'} Default city hint: ${body.activeCity || 'Bengaluru, India'}. Default light hint: ${body.activeLightCondition || 'medium indirect light'}.${(() => {
+        const dims = sanitizeSpaceDimensions(body.spaceDimensions);
+        return dims ? `\n${buildSpaceSizingPromptBlock(dims)}` : '';
+      })()}`,
     ].join('\n');
 
     const recentHistory = (body.history || []).slice(-8);
@@ -310,6 +319,7 @@ export async function POST(req: Request) {
             stylePreference,
             lightCondition,
             environmentConditions: body.environmentConditions,
+            spaceDimensions: sanitizeSpaceDimensions(body.spaceDimensions),
             constraints,
             city,
           });
@@ -437,6 +447,7 @@ export async function POST(req: Request) {
           const plan = await executeGenerateDesignPlan({
             lightCondition,
             environmentConditions: body.environmentConditions,
+            spaceDimensions: sanitizeSpaceDimensions(body.spaceDimensions),
             constraints,
             city,
             imageBase64: body.activeImageBase64,

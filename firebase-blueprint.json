@@ -48,6 +48,20 @@
           "enum": ["low-light", "medium indirect light", "morning sun", "outdoor full sun"],
           "maxLength": 64
         },
+        "spaceDimensions": {
+          "type": "object",
+          "description": "Measured space dimensions (length, width, optional height, area, display unit, method, and timestamp).",
+          "properties": {
+            "lengthFt": { "type": "number" },
+            "widthFt": { "type": "number" },
+            "heightFt": { "type": "number" },
+            "areaSqFt": { "type": "number" },
+            "displayUnit": { "type": "string", "enum": ["ft", "m"], "maxLength": 4 },
+            "method": { "type": "string", "enum": ["ar_webxr", "camera_scale", "manual"], "maxLength": 24 },
+            "measuredAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+          },
+          "required": ["lengthFt", "widthFt", "heightFt", "areaSqFt", "displayUnit", "method", "measuredAt"]
+        },
         "timezone": {
           "type": "string",
           "description": "Client IANA timezone identifier.",
@@ -928,6 +942,20 @@
             }
           },
           "required": ["lightCondition", "waterFrequency", "humidityNeed", "difficulty", "petSafeOnly"]
+        },
+        "spaceDimensions": {
+          "type": "object",
+          "description": "Saved measured space dimensions for the authenticated user.",
+          "properties": {
+            "lengthFt": { "type": "number" },
+            "widthFt": { "type": "number" },
+            "heightFt": { "type": "number" },
+            "areaSqFt": { "type": "number" },
+            "displayUnit": { "type": "string", "enum": ["ft", "m"], "maxLength": 4 },
+            "method": { "type": "string", "enum": ["ar_webxr", "camera_scale", "manual"], "maxLength": 24 },
+            "measuredAt": { "type": "string", "format": "date-time", "maxLength": 40 }
+          },
+          "required": ["lengthFt", "widthFt", "heightFt", "areaSqFt", "displayUnit", "method", "measuredAt"]
         },
         "createdAt": {
           "type": "string",

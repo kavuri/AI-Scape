@@ -7,7 +7,8 @@ import {
   validateEmailAddress,
 } from '@/lib/server/auth';
 import { buildTemplateText, sendWhatsAppMessage } from '@/lib/server/whatsapp';
-import type { EnvironmentConditions } from '@/lib/types';
+import { sanitizeSpaceDimensions } from '@/lib/spaceSizing';
+import type { EnvironmentConditions, SpaceDimensions } from '@/lib/types';
 
 export const runtime = 'nodejs';
 
@@ -27,6 +28,7 @@ export async function PATCH(req: Request) {
     email?: unknown;
     whatsappOptIn?: unknown;
     environmentConditions?: unknown;
+    spaceDimensions?: unknown;
   } = {};
   try {
     body = (await req.json()) as {
@@ -34,6 +36,7 @@ export async function PATCH(req: Request) {
       email?: unknown;
       whatsappOptIn?: unknown;
       environmentConditions?: unknown;
+      spaceDimensions?: unknown;
     };
   } catch {
     return NextResponse.json(
@@ -47,6 +50,7 @@ export async function PATCH(req: Request) {
     email?: string | null;
     whatsappOptIn?: boolean;
     environmentConditions?: EnvironmentConditions;
+    spaceDimensions?: SpaceDimensions | null;
   } = {};
 
   if (body.name !== undefined) {
@@ -97,6 +101,21 @@ export async function PATCH(req: Request) {
       );
     }
     patch.environmentConditions = sanitizedEnv;
+  }
+
+  if (body.spaceDimensions !== undefined) {
+    if (body.spaceDimensions === null) {
+      patch.spaceDimensions = null;
+    } else {
+      const sanitizedDims = sanitizeSpaceDimensions(body.spaceDimensions);
+      if (!sanitizedDims) {
+        return NextResponse.json(
+          { error: 'Invalid space dimensions payload. Values must be between 0.5 and 200 ft (height up to 60 ft).' },
+          { status: 400 }
+        );
+      }
+      patch.spaceDimensions = sanitizedDims;
+    }
   }
 
   const updated = updateUserProfileRecord(authResult.user.id, patch);

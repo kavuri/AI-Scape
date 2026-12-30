@@ -47,6 +47,19 @@ export interface EnvironmentConditions {
   petSafeOnly: boolean;
 }
 
+export type SpaceMeasureUnit = 'ft' | 'm';
+export type SpaceMeasureMethod = 'ar_webxr' | 'camera_scale' | 'manual';
+
+export interface SpaceDimensions {
+  lengthFt: number;
+  widthFt: number;
+  heightFt: number | null;
+  areaSqFt: number;
+  displayUnit: SpaceMeasureUnit;
+  method: SpaceMeasureMethod;
+  measuredAt: string;
+}
+
 export interface WeatherEnvironmentSnapshot {
   lat: number;
   lng: number;
@@ -149,6 +162,7 @@ export interface LandscapeOptionsArtifact {
   city: string;
   lightCondition: string;
   environmentConditions?: EnvironmentConditions;
+  spaceDimensions?: SpaceDimensions | null;
   climateNote: string;
   userRequestSummary: string;
   beforeImageUrl: string;
@@ -163,6 +177,7 @@ export interface DesignPlanArtifact {
   climateNote: string;
   lightCondition: string;
   environmentConditions?: EnvironmentConditions;
+  spaceDimensions?: SpaceDimensions | null;
   constraintsSummary: string;
   currencyCode: string;
   currencySymbol: string;
@@ -413,6 +428,7 @@ export interface AuthenticatedUser {
   emailVerified: boolean;
   whatsappOptIn: boolean;
   environmentConditions?: EnvironmentConditions;
+  spaceDimensions?: SpaceDimensions | null;
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string;

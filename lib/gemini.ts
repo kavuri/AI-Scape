@@ -8,7 +8,9 @@ import type {
   LandscapeOptionsArtifact,
   NurseryPlace,
   PlantRecommendation,
+  SpaceDimensions,
 } from '@/lib/types';
+import { buildSpaceSizingPromptBlock } from '@/lib/spaceSizing';
 import type { RawGooglePlace } from '@/lib/places';
 import {
   findCandidatePlantSpecies,
@@ -534,6 +536,7 @@ export async function executeGenerateLandscapeOptions(params: {
   stylePreference: string;
   lightCondition: string;
   environmentConditions?: EnvironmentConditions;
+  spaceDimensions?: SpaceDimensions | null;
   constraints: string;
   city: string;
   count?: number;
@@ -601,12 +604,17 @@ export async function executeGenerateLandscapeOptions(params: {
       ].filter(Boolean)
     : [];
 
+  const spaceBlock = params.spaceDimensions
+    ? buildSpaceSizingPromptBlock(params.spaceDimensions)
+    : '';
+
   const planningPrompt = [
     'Analyze the uploaded photograph of the customer space carefully (railing/wall structure, floor space, vertical height, and daylight).',
     `Create EXACTLY ${requestedCount} visually and spatially distinct landscaping layout option${requestedCount === 1 ? '' : 's'} tailored to this exact space in one JSON array.`,
     `City / Region: ${params.city}`,
     `Light Condition: ${env?.lightCondition || params.lightCondition}`,
     ...envSummaryLines,
+    spaceBlock,
     `User Style / Request: ${params.stylePreference}`,
     `Additional Constraints: ${params.constraints || 'None specified'}`,
     priorText,
@@ -614,10 +622,12 @@ export async function executeGenerateLandscapeOptions(params: {
     '',
     `Requirements for the ${requestedCount} layout option${requestedCount === 1 ? '' : 's'}:`,
     '1. DO NOT organize, name, or differentiate options as low-cost, medium-cost, or high-cost tiers (never use words like "Budget", "Low Cost", "Mid-Tier", "Economy", "Premium", or "Luxury" in titles or labels). Instead, vary the SPATIAL LAYOUT and aesthetic direction across all 9 concepts—such as vertical railing cascades with open floor, tiered corner sanctuaries, asymmetric perimeter frames, sculptural specimen groupings, herb & trellis walls, stepped timber/stone borders, Mediterranean terracotta rows, hanging macramé canopies, and warm lantern evening nooks.',
-    '2. Keep each option concise and crisp (3 plant entries, 2-3 decor/material entries, 5-6 costItems) so all 9 options fit cleanly and completely in the JSON response.',
+    params.spaceDimensions
+      ? '2. SCALE plant counts, planter counts, hanging baskets, and potting soil strictly to the Measured Space Dimensions above! Choose 3–6 distinct plant entries whose summed quantities match the Recommended Container & Plant Capacity range (floor pots, railing planters, hanging baskets, and soil kg). Do NOT add hanging baskets if clearance is below 7.5 ft, and avoid oversized trees in narrow spaces.'
+      : '2. Keep each option concise and crisp (3 plant entries, 2-3 decor/material entries, 5-6 costItems) so all 9 options fit cleanly and completely in the JSON response.',
     '3. Recommend ONLY plants present in the APPROVED PLANT SPECIES CATALOG above that thrive in the stated city climate, light condition, and user constraints (such as pet safety or low maintenance). Set each plant\'s speciesId to its exact catalog species_id and use its avg_vendor_price as unitPrice when listed. Include watering, fertilizer, sunlightCare, and maintenanceNeeded (all concise phrases) for EVERY plant.',
-    '4. For every decor/material item (pots, hanging baskets, railing planters, floor mats/deck tiles, trellises, warm lights), specify exact localized unitPrice and concise visual details (dimensions, finish, color, and where placed in the rendered layout).',
-    '5. Include plants, planters, lighting, potting soil, and gardener installation/setup labor in costItems.',
+    '4. For every decor/material item (pots, hanging baskets, railing planters, floor mats/deck tiles, trellises, warm lights), specify exact localized unitPrice, realistic quantities matching the measured space, and concise visual details (dimensions, finish, color, and where placed in the rendered layout).',
+    '5. Include plants, planters, lighting, potting soil (sized to the measured space when provided), and gardener installation/setup labor in costItems.',
     '6. Localize currencyCode, currencySymbol, and realistic local nursery + gardener installation prices for the user city.',
     '7. Write vivid, concrete 2-sentence visualEditPrompt instructions for each option so the photo editor generates 9 unmistakably distinct after-photos of the exact uploaded space.',
   ]
@@ -854,6 +864,7 @@ export async function executeGenerateLandscapeOptions(params: {
     city: params.city,
     lightCondition: env?.lightCondition || params.lightCondition,
     environmentConditions: env,
+    spaceDimensions: params.spaceDimensions ?? null,
     climateNote: parsed.climateNote || '',
     userRequestSummary: params.stylePreference,
     beforeImageUrl: params.beforeImageUrl,
@@ -1003,6 +1014,7 @@ interface RawDesignPlanResponse {
 export async function executeGenerateDesignPlan(params: {
   lightCondition: string;
   environmentConditions?: EnvironmentConditions;
+  spaceDimensions?: SpaceDimensions | null;
   constraints: string;
   city: string;
   imageBase64?: string;
@@ -1045,6 +1057,10 @@ export async function executeGenerateDesignPlan(params: {
 
   const speciesCatalogPrompt = formatSpeciesCatalogForPrompt(candidateSpecies);
 
+  const spaceBlock = params.spaceDimensions
+    ? buildSpaceSizingPromptBlock(params.spaceDimensions)
+    : '';
+
   const prompt = [
     'Create a practical, realistic balcony or interior garden design plan tailored to the user specifications below.',
     `City / Region: ${params.city}`,
@@ -1059,12 +1075,15 @@ export async function executeGenerateDesignPlan(params: {
       ? `Care Difficulty: ${env.difficulty}`
       : '',
     env?.petSafeOnly ? 'Pet Safety: Strictly pet-safe non-toxic plants only' : '',
+    spaceBlock,
     `User Constraints & Preferences: ${params.constraints}`,
     speciesCatalogPrompt,
     '',
     'Requirements:',
     '1. Recommend ONLY plants from the APPROVED PLANT SPECIES CATALOG above that thrive naturally in the stated city climate, light condition, and user constraints. Set speciesId to the exact catalog species_id and use avg_vendor_price when listed.',
-    '2. Categorize plants accurately across hanging, railing, and floor zones (provide at least 1-3 plants per applicable zone).',
+    params.spaceDimensions
+      ? '2. Size the exact number of hanging baskets, railing planters, floor pots, and potting soil bags strictly to the Measured Space Dimensions and Recommended Container & Plant Capacity above. Omit hanging plants if vertical clearance is below 7.5 ft.'
+      : '2. Categorize plants accurately across hanging, railing, and floor zones (provide at least 1-3 plants per applicable zone).',
     '3. Respect every constraint strictly (for example, if the user specifies no furniture, pet-safe plants, low maintenance, or a maximum budget, adhere strictly).',
     '4. Localize currencyCode, currencySymbol, and realistic local nursery & planter prices for the stated city.',
     '5. Include plants, planters/hooks/railing brackets, potting mix, and any requested ambient lighting or floor mats in costItems so the total reflects a real turnkey setup.',
@@ -1192,6 +1211,7 @@ export async function executeGenerateDesignPlan(params: {
     climateNote: parsed.climateNote || '',
     lightCondition: env?.lightCondition || parsed.lightCondition || params.lightCondition,
     environmentConditions: env,
+    spaceDimensions: params.spaceDimensions ?? null,
     constraintsSummary: parsed.constraintsSummary || params.constraints,
     currencyCode,
     currencySymbol,

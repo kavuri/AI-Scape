@@ -55,6 +55,11 @@ import {
   EnvironmentConditionsStrip,
   type AutoFilledEnvField,
 } from '@/components/EnvironmentPlantMatcher';
+import { SpaceMeasureModal } from '@/components/SpaceMeasureModal';
+import {
+  formatSpaceDimensionsCompact,
+  sanitizeSpaceDimensions,
+} from '@/lib/spaceSizing';
 import { SAMPLE_SPACES } from '@/lib/sampleSpaces';
 import {
   deleteSavedDesignFromDb,
@@ -96,12 +101,14 @@ import type {
   PublicMarketingOffer,
   WeatherEnvironmentSnapshot,
   SavedDesignSnapshot,
+  SpaceDimensions,
   ToolExecutionTrace,
   WhatsAppMessageRecord,
 } from '@/lib/types';
 
 const SAVED_DESIGNS_KEY = 'ai-scape-saved-designs-v1';
 const WORK_ORDERS_KEY = 'ai-scape-work-orders-v1';
+const SPACE_DIMENSIONS_KEY = 'ai-scape-space-dimensions-v1';
 
 function parseDataUrl(dataUrl: string): { base64: string; mimeType: string } {
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
@@ -244,6 +251,8 @@ export default function AiScapePage() {
   const [environmentConditions, setEnvironmentConditions] = useState<EnvironmentConditions>(
     DEFAULT_ENVIRONMENT_CONDITIONS
   );
+  const [spaceDimensions, setSpaceDimensions] = useState<SpaceDimensions | null>(null);
+  const [measureModalOpen, setMeasureModalOpen] = useState(false);
   const [weatherSnapshot, setWeatherSnapshot] =
     useState<WeatherEnvironmentSnapshot | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
@@ -437,6 +446,7 @@ export default function AiScapePage() {
   const visitorIdRef = useRef<string | null>(null);
   const lastSyncedSiteRef = useRef<string>('');
   const lastSavedEnvKeyRef = useRef<string>('');
+  const lastSavedDimsKeyRef = useRef<string>('null');
   const hydratedEnvForUserRef = useRef<string | null>(null);
   const activeUploadedPhotoIdRef = useRef<string | null>(null);
   const artifactToGenerationIdRef = useRef<Record<string, string>>({});
@@ -516,6 +526,7 @@ export default function AiScapePage() {
     if (!authUser) {
       hydratedEnvForUserRef.current = null;
       lastSavedEnvKeyRef.current = '';
+      lastSavedDimsKeyRef.current = 'null';
       return;
     }
     const hydrateKey = `${authUser.id}|${visitorId || 'pending'}`;
@@ -533,12 +544,29 @@ export default function AiScapePage() {
       setActiveLightCondition(env.lightCondition);
     };
 
+    const applySavedDims = (dims: SpaceDimensions | null) => {
+      if (!active) return;
+      lastSavedDimsKeyRef.current = JSON.stringify(dims);
+      setSpaceDimensions(dims);
+      try {
+        if (dims) localStorage.setItem(SPACE_DIMENSIONS_KEY, JSON.stringify(dims));
+        else localStorage.removeItem(SPACE_DIMENSIONS_KEY);
+      } catch {
+        // ignore storage quota
+      }
+    };
+
     void (async () => {
       if (visitorId) {
         try {
           const remoteProfile = await getAccountProfileFromDb(visitorId, authUser.id);
           if (!active) return;
           hydratedEnvForUserRef.current = hydrateKey;
+          if (remoteProfile?.spaceDimensions) {
+            applySavedDims(remoteProfile.spaceDimensions);
+          } else if (authUser.spaceDimensions) {
+            applySavedDims(authUser.spaceDimensions);
+          }
           if (remoteProfile?.environmentConditions) {
             applySavedEnv(remoteProfile.environmentConditions);
             return;
@@ -552,6 +580,9 @@ export default function AiScapePage() {
       if (authUser.environmentConditions) {
         applySavedEnv(authUser.environmentConditions);
       }
+      if (authUser.spaceDimensions) {
+        applySavedDims(authUser.spaceDimensions);
+      }
     })();
 
     return () => {
@@ -559,7 +590,7 @@ export default function AiScapePage() {
     };
   }, [authUser, visitorId]);
 
-  // Sync authenticated persona profile snapshot (and default environmental conditions) to Firestore + API
+  // Sync authenticated persona profile snapshot (default environmental conditions & space dimensions) to Firestore + API
   useEffect(() => {
     if (!visitorId || !authUser) return;
     void saveAccountProfileToDb(visitorId, {
@@ -571,6 +602,7 @@ export default function AiScapePage() {
       emailVerified: authUser.emailVerified,
       whatsappOptIn: authUser.whatsappOptIn,
       environmentConditions: authUser.environmentConditions,
+      spaceDimensions: authUser.spaceDimensions,
     }).catch(() => {});
   }, [visitorId, authUser]);
 
@@ -610,12 +642,83 @@ export default function AiScapePage() {
           emailVerified: authUser.emailVerified,
           whatsappOptIn: authUser.whatsappOptIn,
           environmentConditions,
+          spaceDimensions,
         }).catch(() => {});
       }
     }, 1000);
 
     return () => window.clearTimeout(timer);
-  }, [authUser, environmentConditions]);
+  }, [authUser, environmentConditions, spaceDimensions]);
+
+  const handleUpdateSpaceDimensions = useCallback(
+    (next: SpaceDimensions | null) => {
+      setSpaceDimensions(next);
+      const nextKey = JSON.stringify(next);
+      try {
+        if (next) localStorage.setItem(SPACE_DIMENSIONS_KEY, nextKey);
+        else localStorage.removeItem(SPACE_DIMENSIONS_KEY);
+      } catch {
+        // ignore storage quota
+      }
+
+      if (visitorIdRef.current) {
+        void syncVisitorSiteContext(visitorIdRef.current, {
+          city: activeCity,
+          coordinates: activeCoordinates,
+          lightCondition: activeLightCondition,
+          spaceDimensions: next,
+        }).catch(() => {});
+      }
+
+      if (authUser) {
+        lastSavedDimsKeyRef.current = nextKey;
+        void fetch('/api/auth/profile', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'ai-scape-client',
+          },
+          credentials: 'include',
+          body: JSON.stringify({ spaceDimensions: next }),
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data: { user?: AuthenticatedUser } | null) => {
+            if (data?.user) setAuthUser(data.user);
+          })
+          .catch(() => {});
+
+        if (visitorIdRef.current) {
+          void saveAccountProfileToDb(visitorIdRef.current, {
+            id: authUser.id,
+            phone: authUser.phone,
+            role: authUser.role,
+            name: authUser.name,
+            email: authUser.email,
+            emailVerified: authUser.emailVerified,
+            whatsappOptIn: authUser.whatsappOptIn,
+            environmentConditions,
+            spaceDimensions: next,
+          }).catch(() => {});
+        }
+      }
+    },
+    [authUser, activeCity, activeCoordinates, activeLightCondition, environmentConditions]
+  );
+
+  // Hydrate cached space dimensions from localStorage on first mount
+  useEffect(() => {
+    try {
+      const rawDims = localStorage.getItem(SPACE_DIMENSIONS_KEY);
+      if (rawDims) {
+        const parsed = sanitizeSpaceDimensions(JSON.parse(rawDims));
+        if (parsed) {
+          setSpaceDimensions((prev) => prev ?? parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   // Bootstrap visitor identity (cookie + IP/location/device metadata) & hydrate from Firestore
   useEffect(() => {
@@ -671,6 +774,17 @@ export default function AiScapePage() {
               ...prev,
               lightCondition: session.lightCondition,
             }));
+            if (session.spaceDimensions) {
+              setSpaceDimensions(session.spaceDimensions);
+              try {
+                localStorage.setItem(
+                  SPACE_DIMENSIONS_KEY,
+                  JSON.stringify(session.spaceDimensions)
+                );
+              } catch {
+                // ignore storage quota
+              }
+            }
           }
         }
 
@@ -1202,6 +1316,7 @@ export default function AiScapePage() {
             activeCity,
             activeLightCondition,
             environmentConditions,
+            spaceDimensions,
           }),
         });
 
@@ -1352,6 +1467,7 @@ export default function AiScapePage() {
       activeCity,
       activeLightCondition,
       environmentConditions,
+      spaceDimensions,
       designPasses,
       selectedSampleId,
       visitorId,
@@ -1504,6 +1620,18 @@ export default function AiScapePage() {
         lastSavedEnvKeyRef.current = JSON.stringify(user.environmentConditions);
         setEnvironmentConditions(user.environmentConditions);
         setActiveLightCondition(user.environmentConditions.lightCondition);
+      }
+      if (user.spaceDimensions) {
+        lastSavedDimsKeyRef.current = JSON.stringify(user.spaceDimensions);
+        setSpaceDimensions(user.spaceDimensions);
+        try {
+          localStorage.setItem(
+            SPACE_DIMENSIONS_KEY,
+            JSON.stringify(user.spaceDimensions)
+          );
+        } catch {
+          // ignore storage quota
+        }
       }
     },
     []
@@ -2638,7 +2766,7 @@ export default function AiScapePage() {
                                 void sendMessage(
                                   inputValue.trim() ||
                                     selectedSample?.defaultPrompt ||
-                                    `Show me 9 distinct pictorial landscaping layout options at once for this photo in ${activeCity} (${buildEnvironmentPromptSummary(environmentConditions)}) with plants, pots, decor materials, and itemized scaping costs.`,
+                                    `Show me 9 distinct pictorial landscaping layout options at once for this photo in ${activeCity} (${buildEnvironmentPromptSummary(environmentConditions)}${spaceDimensions ? `, space size ${formatSpaceDimensionsCompact(spaceDimensions)}` : ''}) with plants, pots, decor materials, and itemized scaping costs.`,
                                   activeImageDataUrl
                                 )
                               }
@@ -2768,6 +2896,11 @@ export default function AiScapePage() {
                         conditions={environmentConditions}
                         weather={weatherSnapshot}
                       />
+                      {spaceDimensions && (
+                        <p className="text-[11px] font-medium text-[#1B3B2B] tabular-nums">
+                          Measured: {formatSpaceDimensionsCompact(spaceDimensions)}
+                        </p>
+                      )}
                     </div>
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1B3B2B] whitespace-nowrap shrink-0">
                       <PanelRight className="h-4 w-4" />
@@ -3168,6 +3301,7 @@ export default function AiScapePage() {
             activeCoordinates={activeCoordinates}
             activeLightCondition={activeLightCondition}
             environmentConditions={environmentConditions}
+            spaceDimensions={spaceDimensions}
             locatingGps={locatingGps}
             inspectedBeforeAfter={inspectedBeforeAfter}
             latestDesignPlan={latestDesignPlan}
@@ -3190,6 +3324,8 @@ export default function AiScapePage() {
             onLocationSelected={handleLocationSelected}
             onLightChange={handleLightConditionChange}
             onEnvironmentChange={handleUpdateEnvironmentConditions}
+            onSpaceDimensionsChange={handleUpdateSpaceDimensions}
+            onOpenMeasureModal={() => setMeasureModalOpen(true)}
             onDetectGps={handleDetectGps}
             onClearImage={() => {
               setActiveImageDataUrl(null);
@@ -3250,6 +3386,7 @@ export default function AiScapePage() {
               activeCoordinates={activeCoordinates}
               activeLightCondition={activeLightCondition}
               environmentConditions={environmentConditions}
+              spaceDimensions={spaceDimensions}
               locatingGps={locatingGps}
               onClose={() => setMobileInspectorOpen(false)}
               inspectedBeforeAfter={inspectedBeforeAfter}
@@ -3270,6 +3407,8 @@ export default function AiScapePage() {
               onLocationSelected={handleLocationSelected}
               onLightChange={handleLightConditionChange}
               onEnvironmentChange={handleUpdateEnvironmentConditions}
+              onSpaceDimensionsChange={handleUpdateSpaceDimensions}
+              onOpenMeasureModal={() => setMeasureModalOpen(true)}
               onDetectGps={handleDetectGps}
               onClearImage={() => {
                 setActiveImageDataUrl(null);
@@ -3420,6 +3559,15 @@ export default function AiScapePage() {
           onClose={() => setCameraOpen(false)}
         />
       )}
+
+      {/* Space Measurement Camera / AR / Manual Modal */}
+      <SpaceMeasureModal
+        open={measureModalOpen}
+        initialDimensions={spaceDimensions}
+        activeImageDataUrl={activeImageDataUrl}
+        onClose={() => setMeasureModalOpen(false)}
+        onSave={handleUpdateSpaceDimensions}
+      />
 
       {/* Phone Number + OTP Login Modal */}
       {loginModalOpen && (

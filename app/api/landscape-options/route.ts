@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { executeGenerateLandscapeOptions, formatGeminiError } from '@/lib/gemini';
+import { sanitizeSpaceDimensions } from '@/lib/spaceSizing';
+import type { EnvironmentConditions, SpaceDimensions } from '@/lib/types';
 
 export const runtime = 'nodejs';
 export const maxDuration = 180;
@@ -12,6 +14,8 @@ interface BatchRequestBody {
   beforeImageUrl?: string;
   stylePreference?: string;
   lightCondition?: string;
+  environmentConditions?: EnvironmentConditions;
+  spaceDimensions?: SpaceDimensions | null;
   constraints?: string;
   city?: string;
   count?: number;
@@ -59,6 +63,8 @@ export async function POST(req: Request) {
         body.stylePreference ||
         '9 spatially distinct landscaping layouts tailored to this space',
       lightCondition: body.lightCondition || 'medium indirect light',
+      environmentConditions: body.environmentConditions,
+      spaceDimensions: sanitizeSpaceDimensions(body.spaceDimensions),
       constraints: body.constraints || '',
       city: body.city || 'Bengaluru, India',
       count: requestedCount,

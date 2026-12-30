@@ -93,6 +93,58 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || data[field] is bool;
     }
 
+    function isValidSpaceDimensions(data) {
+      return !('spaceDimensions' in data) ||
+        data.spaceDimensions == null ||
+        (
+          data.spaceDimensions is map &&
+          data.spaceDimensions.keys().hasAll([
+            'lengthFt',
+            'widthFt',
+            'heightFt',
+            'areaSqFt',
+            'displayUnit',
+            'method',
+            'measuredAt'
+          ]) &&
+          data.spaceDimensions.keys().hasOnly([
+            'lengthFt',
+            'widthFt',
+            'heightFt',
+            'areaSqFt',
+            'displayUnit',
+            'method',
+            'measuredAt'
+          ]) &&
+          data.spaceDimensions.lengthFt is number &&
+          data.spaceDimensions.lengthFt >= 0.5 &&
+          data.spaceDimensions.lengthFt <= 200 &&
+          data.spaceDimensions.widthFt is number &&
+          data.spaceDimensions.widthFt >= 0.5 &&
+          data.spaceDimensions.widthFt <= 200 &&
+          (
+            data.spaceDimensions.heightFt == null ||
+            (
+              data.spaceDimensions.heightFt is number &&
+              data.spaceDimensions.heightFt >= 0.5 &&
+              data.spaceDimensions.heightFt <= 60
+            )
+          ) &&
+          data.spaceDimensions.areaSqFt is number &&
+          data.spaceDimensions.areaSqFt >= 0.25 &&
+          data.spaceDimensions.areaSqFt <= 40000 &&
+          data.spaceDimensions.displayUnit is string &&
+          data.spaceDimensions.displayUnit.size() <= 4 &&
+          data.spaceDimensions.displayUnit in ['ft', 'm'] &&
+          data.spaceDimensions.method is string &&
+          data.spaceDimensions.method.size() <= 24 &&
+          data.spaceDimensions.method in ['ar_webxr', 'camera_scale', 'manual'] &&
+          data.spaceDimensions.measuredAt is string &&
+          data.spaceDimensions.measuredAt.size() >= 10 &&
+          data.spaceDimensions.measuredAt.size() <= 40
+        );
+    }
+
     // -------------------------------------------------------------------------
     // Entity Validation Blueprints (synchronized with firebase-blueprint.json)
     // -------------------------------------------------------------------------
@@ -117,6 +169,7 @@ service cloud.firestore {
           'city',
           'coordinates',
           'lightCondition',
+          'spaceDimensions',
           'timezone',
           'locale',
           'userAgent',
@@ -136,6 +189,7 @@ service cloud.firestore {
         isValidCoordinates(data) &&
         data.lightCondition is string && data.lightCondition.size() <= 64 &&
         data.lightCondition in ['low-light', 'medium indirect light', 'morning sun', 'outdoor full sun'] &&
+        isValidSpaceDimensions(data) &&
         isOptionalString(data, 'timezone', 64) &&
         isOptionalString(data, 'locale', 32) &&
         isOptionalString(data, 'userAgent', 300) &&
@@ -584,6 +638,7 @@ service cloud.firestore {
           'emailVerified',
           'whatsappOptIn',
           'environmentConditions',
+          'spaceDimensions',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -599,6 +654,7 @@ service cloud.firestore {
         data.emailVerified is bool &&
         data.whatsappOptIn is bool &&
         isValidEnvironmentConditions(data) &&
+        isValidSpaceDimensions(data) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -691,6 +747,7 @@ service cloud.firestore {
               'city',
               'coordinates',
               'lightCondition',
+              'spaceDimensions',
               'timezone',
               'locale',
               'userAgent',
@@ -1047,6 +1104,7 @@ service cloud.firestore {
               'emailVerified',
               'whatsappOptIn',
               'environmentConditions',
+              'spaceDimensions',
               'updatedAt'
             ]) ||
             (
