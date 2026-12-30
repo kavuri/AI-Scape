@@ -2149,14 +2149,14 @@ export default function AiScapePage() {
       />
 
       {/* Top Navigation Bar */}
-      <header className="relative z-30 flex h-14 sm:h-16 shrink-0 items-center justify-between gap-2 border-b border-[#E4DFD4] bg-[#FAF8F4]/95 px-3 sm:px-6 backdrop-blur-sm">
+      <header className="relative z-30 flex h-14 sm:h-16 shrink-0 items-center justify-between gap-1.5 sm:gap-2 border-b border-[#E4DFD4] bg-[#FAF8F4]/95 px-2.5 sm:px-6 backdrop-blur-sm">
         {/* Zone 1: Brand */}
-        <div className="flex items-center gap-2 min-w-0 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
           <div className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl bg-[#1B3B2B] text-[#FAF8F4]">
             <Leaf className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
           </div>
-          <div className="leading-none">
-            <span className="font-display text-base sm:text-lg font-semibold tracking-tight text-[#181C18] whitespace-nowrap">
+          <div className="leading-none min-w-0">
+            <span className="font-display block text-[15px] sm:text-lg font-semibold tracking-tight text-[#181C18] whitespace-nowrap truncate">
               AI Scape
             </span>
             <p className="text-[11px] text-[#6B746C] hidden md:block mt-0.5 whitespace-nowrap">
@@ -2166,7 +2166,7 @@ export default function AiScapePage() {
         </div>
 
         {/* Zone 2: Primary Top Navigation (Saved stays at the top; Orders moved under Profile dropdown) */}
-        <nav className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+        <nav className="flex items-center gap-1 sm:gap-1.5 shrink-0 ml-auto sm:ml-0">
           {(authUser?.role === 'owner' && ownerPreviewCustomerStudio) && (
             <Button
               type="button"
@@ -2209,7 +2209,7 @@ export default function AiScapePage() {
               setMobileInspectorOpen(true);
             }}
             aria-label={`Saved (${savedDesigns.length})`}
-            className="min-h-[40px] sm:min-h-[34px] px-2.5 sm:px-3 whitespace-nowrap shrink-0"
+            className="h-9 sm:min-h-[34px] px-2 sm:px-3 whitespace-nowrap shrink-0"
           >
             <Bookmark className="h-4 w-4 shrink-0" />
             <span className="hidden sm:inline">Saved ({savedDesigns.length})</span>
@@ -2236,7 +2236,7 @@ export default function AiScapePage() {
             type="button"
             size="iconSm"
             variant="outline"
-            className="lg:hidden h-10 w-10 sm:h-9 sm:w-9 shrink-0"
+            className="lg:hidden h-9 w-9 shrink-0"
             onClick={() => {
               setInspectorTab('studio');
               setMobileInspectorOpen((o) => !o);
@@ -2414,7 +2414,7 @@ export default function AiScapePage() {
               variant="primary"
               onClick={() => setLoginModalOpen(true)}
               aria-label="Sign In"
-              className="min-h-[40px] sm:min-h-[36px] px-3 sm:px-3.5 whitespace-nowrap shrink-0"
+              className="h-9 min-h-[36px] gap-1.5 px-2.5 sm:px-3.5 text-xs whitespace-nowrap shrink-0"
             >
               <UserRound className="h-4 w-4 shrink-0" />
               <span>Sign In</span>

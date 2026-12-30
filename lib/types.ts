@@ -679,6 +679,8 @@ export interface GardenerSpecialItemRequest {
   requestedBy: string;
 }
 
+export const MIN_COMPLETION_PHOTOS = 3;
+
 export interface GardenerCompletionProof {
   id: string;
   mediaType: 'image' | 'video';

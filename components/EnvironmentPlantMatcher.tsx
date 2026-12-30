@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   Check,
@@ -783,6 +783,24 @@ export function DesignPlantPicker({
   const [activeKind, setActiveKind] = useState<PlantKindFilter>('all');
   const [showAll, setShowAll] = useState(false);
   const [showRefineControls, setShowRefineControls] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+
+  const handleResetConditions = () => {
+    setActiveKind('all');
+    setShowAll(false);
+    setError(null);
+    setShowRefineControls(false);
+    setResetNotice('Conditions reset to Bright Indirect — showing all compatible plants.');
+    if (onChangeConditions) {
+      onChangeConditions(DEFAULT_ENVIRONMENT_CONDITIONS);
+    }
+    setRefreshNonce((n) => n + 1);
+    requestAnimationFrame(() => {
+      sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -844,6 +862,7 @@ export function DesignPlantPicker({
     conditions.humidityNeed,
     conditions.difficulty,
     conditions.petSafeOnly,
+    refreshNonce,
   ]);
 
   const kindCounts = useMemo(() => {
@@ -878,6 +897,7 @@ export function DesignPlantPicker({
 
   return (
     <section
+      ref={sectionRef}
       aria-label="Choose plants suited to your environmental conditions"
       className="border-t border-[#E6E0D5] bg-white px-5 py-5 space-y-4"
     >
@@ -990,6 +1010,19 @@ export function DesignPlantPicker({
         })}
       </div>
 
+      {resetNotice && !loading && (
+        <p className="text-xs text-[#1B3B2B] bg-[#EEF4F0] rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+          <span>{resetNotice}</span>
+          <button
+            type="button"
+            onClick={() => setResetNotice(null)}
+            className="text-[11px] font-semibold text-[#1B3B2B] hover:underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </p>
+      )}
+
       {error && (
         <p className="text-xs text-[#963B25] bg-[#FCEAE6] rounded-lg px-3 py-2">
           {error}
@@ -1014,21 +1047,22 @@ export function DesignPlantPicker({
             {activeKind !== 'all' && (
               <button
                 type="button"
-                onClick={() => setActiveKind('all')}
+                onClick={() => {
+                  setActiveKind('all');
+                  setShowAll(false);
+                }}
                 className="text-xs font-semibold text-[#1B3B2B] hover:underline cursor-pointer"
               >
                 Show all plant kinds ({kindCounts.all})
               </button>
             )}
-            {onChangeConditions && (
-              <button
-                type="button"
-                onClick={() => onChangeConditions(DEFAULT_ENVIRONMENT_CONDITIONS)}
-                className="text-xs font-semibold text-[#C25E3A] hover:underline cursor-pointer"
-              >
-                Reset conditions
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleResetConditions}
+              className="text-xs font-semibold text-[#C25E3A] hover:underline cursor-pointer"
+            >
+              Reset conditions
+            </button>
           </div>
         </div>
       ) : (

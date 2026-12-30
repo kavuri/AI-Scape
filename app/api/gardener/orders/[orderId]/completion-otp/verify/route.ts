@@ -11,6 +11,8 @@ import {
 } from '@/lib/server/ownerStore';
 import { sendWhatsAppMessage } from '@/lib/server/whatsapp';
 
+import { MIN_COMPLETION_PHOTOS } from '@/lib/types';
+
 export const runtime = 'nodejs';
 
 export async function POST(
@@ -36,6 +38,20 @@ export async function POST(
   const { order } = orderCheck;
   if (order.status === 'Completed') {
     return NextResponse.json({ order, alreadyCompleted: true });
+  }
+
+  const photoCount = (order.completionProofs || []).filter(
+    (p) => p.mediaType === 'image'
+  ).length;
+  if (photoCount < MIN_COMPLETION_PHOTOS) {
+    return NextResponse.json(
+      {
+        error: `At least ${MIN_COMPLETION_PHOTOS} completion photos are required before verifying the OTP to complete this job (${photoCount}/${MIN_COMPLETION_PHOTOS} uploaded). Video is optional.`,
+        photoCount,
+        requiredPhotos: MIN_COMPLETION_PHOTOS,
+      },
+      { status: 400 }
+    );
   }
 
   try {

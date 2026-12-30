@@ -2,18 +2,22 @@
 
 import { useMemo, useState } from 'react';
 import {
+  Camera,
   CheckCircle2,
   ClipboardList,
   ExternalLink,
+  Maximize2,
   PackagePlus,
   Printer,
   Send,
   Split,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import type {
   GardenerAvailabilityEntry,
+  GardenerCompletionProof,
   NurseryContract,
   OwnerGardener,
   OwnerWorkOrder,
@@ -82,6 +86,13 @@ export default function OwnerOrdersView({
   const [procDeadline, setProcDeadline] = useState('');
   const [allocations, setAllocations] = useState<AllocationDraft[]>([]);
   const [procSaving, setProcSaving] = useState(false);
+
+  // Full-size completion photo/video preview lightbox
+  const [previewProof, setPreviewProof] = useState<{
+    proof: GardenerCompletionProof;
+    orderId: string;
+    optionTitle: string;
+  } | null>(null);
 
   const filteredOrders = useMemo(() => {
     return workOrders.filter((w) => {
@@ -352,6 +363,9 @@ export default function OwnerOrdersView({
         ) : (
           filteredOrders.map((order) => {
             const linkedPos = procurements.filter((p) => p.workOrderId === order.orderId);
+            const isCompleted = order.status === 'Completed';
+            const isClosed = isCompleted || order.status === 'Cancelled';
+            const proofs = Array.isArray(order.completionProofs) ? order.completionProofs : [];
             return (
               <article
                 key={order.orderId}
@@ -368,7 +382,7 @@ export default function OwnerOrdersView({
                       </span>
                       <span
                         className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                          order.status === 'Completed'
+                          isCompleted
                             ? 'bg-[#EAF2EC] text-[#1B3B2B]'
                             : !order.assignedGardenerId
                               ? 'bg-[#FDF1EC] text-[#8F3E21]'
@@ -387,34 +401,55 @@ export default function OwnerOrdersView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openProcurementModal(order)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD6C8] bg-white px-3 py-2 text-xs font-medium text-[#1D241E] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0"
-                    >
-                      <PackagePlus className="h-3.5 w-3.5" />
-                      Order Materials / Split PO
-                    </button>
+                    {!isClosed && (
+                      <button
+                        type="button"
+                        onClick={() => openProcurementModal(order)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD6C8] bg-white px-3 py-2 text-xs font-medium text-[#1D241E] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <PackagePlus className="h-3.5 w-3.5" />
+                        Order Materials / Split PO
+                      </button>
+                    )}
+
+                    {proofs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewProof({
+                            proof: proofs[0],
+                            orderId: order.orderId,
+                            optionTitle: order.optionTitle,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD6C8] bg-white px-3 py-2 text-xs font-medium text-[#1B3B2B] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        View Proof ({proofs.length})
+                      </button>
+                    )}
 
                     {order.callSheet && (
                       <button
                         type="button"
                         onClick={() => setViewingCallSheetOrder(order)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD6C8] bg-white px-3 py-2 text-xs font-medium text-[#1B3B2B] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCD6C8] bg-white px-3 py-2 text-xs font-medium text-[#1B3B2B] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <ClipboardList className="h-3.5 w-3.5" />
                         View Call Sheet
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={() => openAssignModal(order)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-3 py-2 text-xs font-medium text-white hover:bg-[#244E39] whitespace-nowrap shrink-0"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                      {order.assignedGardenerId ? 'Reassign & Call Sheet' : 'Assign & Send Call Sheet'}
-                    </button>
+                    {!isClosed && (
+                      <button
+                        type="button"
+                        onClick={() => openAssignModal(order)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-3 py-2 text-xs font-medium text-white hover:bg-[#244E39] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        {order.assignedGardenerId ? 'Reassign & Call Sheet' : 'Assign & Send Call Sheet'}
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -496,20 +531,26 @@ export default function OwnerOrdersView({
                             <span className="font-mono-tabular font-medium text-[#1D241E]">
                               {formatINR(po.totalAmount)} ({po.discountPercent}% off)
                             </span>
-                            <select
-                              value={po.status}
-                              onChange={(e) =>
-                                handleUpdatePoStatus(po.poId, e.target.value as ProcurementOrder['status'])
-                              }
-                              className="rounded border border-[#DCD6C8] bg-[#FAF8F4] px-2 py-1 text-[11px] font-medium text-[#1D241E]"
-                            >
-                              <option value="draft">Draft</option>
-                              <option value="sent">Sent</option>
-                              <option value="confirmed">Confirmed</option>
-                              <option value="delivered">Delivered</option>
-                              <option value="cancelled">Cancelled</option>
-                            </select>
-                            {po.waMeLink && (
+                            {isClosed ? (
+                              <span className="rounded bg-[#EFECE5] px-2 py-1 text-[11px] font-medium capitalize text-[#4A463E]">
+                                {po.status}
+                              </span>
+                            ) : (
+                              <select
+                                value={po.status}
+                                onChange={(e) =>
+                                  handleUpdatePoStatus(po.poId, e.target.value as ProcurementOrder['status'])
+                                }
+                                className="rounded border border-[#DCD6C8] bg-[#FAF8F4] px-2 py-1 text-[11px] font-medium text-[#1D241E]"
+                              >
+                                <option value="draft">Draft</option>
+                                <option value="sent">Sent</option>
+                                <option value="confirmed">Confirmed</option>
+                                <option value="delivered">Delivered</option>
+                                <option value="cancelled">Cancelled</option>
+                              </select>
+                            )}
+                            {po.waMeLink && !isClosed && (
                               <a
                                 href={po.waMeLink}
                                 target="_blank"
@@ -523,6 +564,113 @@ export default function OwnerOrdersView({
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {/* Gardener Completion Photos & Videos */}
+                {(isCompleted || proofs.length > 0) && (
+                  <div className="border-t border-[#EFECE5] bg-[#FAF8F4] px-5 py-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#1B3B2B]">
+                        <Camera className="h-3.5 w-3.5" />
+                        Gardener Completion Photos &amp; Videos ({proofs.length})
+                      </div>
+                      {order.completionOtpVerifiedAt && (
+                        <span className="text-[11px] text-[#5C584F] font-mono-tabular">
+                          OTP verified {new Date(order.completionOtpVerifiedAt).toLocaleString('en-IN', {
+                            day: 'numeric',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      )}
+                    </div>
+
+                    {order.handoverCareNotes && (
+                      <p className="text-xs text-[#4A463E] bg-white border border-[#E4DFD4] rounded-lg px-3 py-2">
+                        <strong className="text-[#1D241E]">Handover note:</strong> {order.handoverCareNotes}
+                      </p>
+                    )}
+
+                    {proofs.length === 0 ? (
+                      <p className="text-xs text-[#7A7467]">
+                        No completion photos or videos were uploaded by the gardener for this order.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                        {proofs.map((proof) => (
+                          <div
+                            key={proof.id}
+                            className="group overflow-hidden rounded-xl border border-[#E4DFD4] bg-white"
+                          >
+                            <div className="relative aspect-[4/3] bg-[#1D241E]">
+                              {proof.mediaType === 'video' ? (
+                                <video
+                                  src={proof.dataUrl}
+                                  controls
+                                  playsInline
+                                  preload="metadata"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewProof({
+                                      proof,
+                                      orderId: order.orderId,
+                                      optionTitle: order.optionTitle,
+                                    })
+                                  }
+                                  className="block h-full w-full cursor-pointer"
+                                  aria-label={`Open photo ${proof.caption || proof.fileName}`}
+                                >
+                                  <img
+                                    src={proof.dataUrl}
+                                    alt={proof.caption || proof.fileName}
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                                  />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewProof({
+                                    proof,
+                                    orderId: order.orderId,
+                                    optionTitle: order.optionTitle,
+                                  })
+                                }
+                                aria-label={`Expand ${proof.mediaType === 'video' ? 'video' : 'photo'}`}
+                                className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/60 text-white hover:bg-black/80 cursor-pointer"
+                              >
+                                <Maximize2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 px-2.5 py-2 text-[11px]">
+                              <span className="inline-flex items-center gap-1 font-medium text-[#1D241E] truncate">
+                                {proof.mediaType === 'video' ? (
+                                  <Video className="h-3 w-3 shrink-0 text-[#C25E3A]" />
+                                ) : (
+                                  <Camera className="h-3 w-3 shrink-0 text-[#1B3B2B]" />
+                                )}
+                                <span className="truncate">
+                                  {proof.caption || (proof.mediaType === 'video' ? 'Video' : 'Photo')}
+                                </span>
+                              </span>
+                              <span className="font-mono-tabular text-[10px] text-[#7A7467] shrink-0">
+                                {new Date(proof.capturedAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </article>
@@ -1028,6 +1176,58 @@ export default function OwnerOrdersView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Completion Photo / Video Lightbox */}
+      {previewProof && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1D241E]/80 p-4 backdrop-blur-xs"
+          onClick={() => setPreviewProof(null)}
+        >
+          <div
+            className="w-full max-w-3xl overflow-hidden rounded-2xl border border-[#E4DFD4] bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#E4DFD4] bg-[#FAF8F4] px-5 py-3.5">
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-medium text-[#1D241E] truncate">
+                  {previewProof.proof.caption || (previewProof.proof.mediaType === 'video' ? 'Completion Video' : 'Completion Photo')}
+                </h3>
+                <p className="text-[11px] text-[#5C584F] truncate">
+                  {previewProof.orderId} · {previewProof.optionTitle} ·{' '}
+                  <span className="font-mono-tabular">
+                    {new Date(previewProof.proof.capturedAt).toLocaleString('en-IN')}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewProof(null)}
+                aria-label="Close media preview"
+                className="rounded-lg p-1.5 text-[#5C584F] hover:bg-[#EFECE5] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="bg-[#111612] flex items-center justify-center max-h-[75vh]">
+              {previewProof.proof.mediaType === 'video' ? (
+                <video
+                  src={previewProof.proof.dataUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="max-h-[75vh] w-full object-contain"
+                />
+              ) : (
+                <img
+                  src={previewProof.proof.dataUrl}
+                  alt={previewProof.proof.caption || previewProof.proof.fileName}
+                  referrerPolicy="no-referrer"
+                  className="max-h-[75vh] w-full object-contain"
+                />
+              )}
+            </div>
           </div>
         </div>
       )}

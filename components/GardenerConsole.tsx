@@ -28,11 +28,12 @@ import {
   UserCircle2,
   Wallet,
 } from 'lucide-react';
-import type {
-  AuthenticatedUser,
-  GardenerJobStage,
-  GardenerPorterVanInfo,
-  GardenerSpecialItemRequest,
+import {
+  MIN_COMPLETION_PHOTOS,
+  type AuthenticatedUser,
+  type GardenerJobStage,
+  type GardenerPorterVanInfo,
+  type GardenerSpecialItemRequest,
   GardenerWorkspaceResponse,
   OwnerWorkOrder,
 } from '@/lib/types';
@@ -442,6 +443,17 @@ export default function GardenerConsole({
 
   async function handleSendCompletionOtp() {
     if (!activeOrder) return;
+    const photoCount = (activeOrder.completionProofs || []).filter(
+      (p) => p.mediaType === 'image'
+    ).length;
+    if (photoCount < MIN_COMPLETION_PHOTOS) {
+      showToast(
+        `Upload at least ${MIN_COMPLETION_PHOTOS} completion photos first (${photoCount}/${MIN_COMPLETION_PHOTOS} uploaded). Video is optional.`,
+        'error'
+      );
+      setFieldTab('proof');
+      return;
+    }
     setSendingOtp(true);
     try {
       const res = await gardenerApi<{
@@ -475,6 +487,17 @@ export default function GardenerConsole({
   async function handleVerifyCompletionOtp(e: React.FormEvent) {
     e.preventDefault();
     if (!activeOrder || otpInput.length !== 6) return;
+    const photoCount = (activeOrder.completionProofs || []).filter(
+      (p) => p.mediaType === 'image'
+    ).length;
+    if (photoCount < MIN_COMPLETION_PHOTOS) {
+      showToast(
+        `Upload at least ${MIN_COMPLETION_PHOTOS} completion photos before verifying the OTP (${photoCount}/${MIN_COMPLETION_PHOTOS} uploaded).`,
+        'error'
+      );
+      setFieldTab('proof');
+      return;
+    }
     setVerifyingOtp(true);
     try {
       const res = await gardenerApi<{
@@ -557,10 +580,15 @@ export default function GardenerConsole({
   const checkedPercent =
     totalPickupItems > 0 ? Math.round((checkedKeys.length / totalPickupItems) * 100) : 0;
 
+  const activeProofs = activeOrder?.completionProofs || [];
+  const activePhotoCount = activeProofs.filter((p) => p.mediaType === 'image').length;
+  const activePhotosRemaining = Math.max(0, MIN_COMPLETION_PHOTOS - activePhotoCount);
+  const activePhotosReady = activePhotoCount >= MIN_COMPLETION_PHOTOS;
+
   const navItems: Array<{ id: FieldTab; label: string; icon: typeof MapPin; badge?: number }> = [
     { id: 'details', label: t.tabJob, icon: MapPin },
     { id: 'pickup', label: t.tabVan, icon: Truck, badge: checkedKeys.length },
-    { id: 'proof', label: t.tabProof, icon: Camera, badge: activeOrder?.completionProofs?.length ?? 0 },
+    { id: 'proof', label: t.tabProof, icon: Camera, badge: activePhotoCount },
     { id: 'otp', label: t.tabOtp, icon: KeyRound },
   ];
 
@@ -1427,22 +1455,33 @@ export default function GardenerConsole({
                         locked={activeOrder.status === 'Completed'}
                         copy={t}
                         onProofUploaded={(proof) => {
+                          const nextProofs = [proof, ...(activeOrder.completionProofs || [])];
+                          const nextPhotos = nextProofs.filter((p) => p.mediaType === 'image').length;
                           replaceOrderInState({
                             ...activeOrder,
-                            completionProofs: [proof, ...(activeOrder.completionProofs || [])],
-                            gardenerProgress: 'awaiting_otp',
+                            completionProofs: nextProofs,
+                            gardenerProgress:
+                              nextPhotos >= MIN_COMPLETION_PHOTOS ? 'awaiting_otp' : 'at_site',
                           });
                           showToast(t.toastProofAdded);
                         }}
                         onProofRemoved={(proofId) => {
+                          const nextProofs = (activeOrder.completionProofs || []).filter(
+                            (p) => p.id !== proofId
+                          );
+                          const nextPhotos = nextProofs.filter((p) => p.mediaType === 'image').length;
                           replaceOrderInState({
                             ...activeOrder,
-                            completionProofs: (activeOrder.completionProofs || []).filter(
-                              (p) => p.id !== proofId
-                            ),
+                            completionProofs: nextProofs,
+                            gardenerProgress:
+                              nextPhotos < MIN_COMPLETION_PHOTOS &&
+                              activeOrder.gardenerProgress === 'awaiting_otp'
+                                ? 'at_site'
+                                : activeOrder.gardenerProgress,
                           });
                           showToast(t.toastProofRemoved);
                         }}
+                        onProceedToOtp={() => setFieldTab('otp')}
                         onError={(msg) => showToast(msg, 'error')}
                       />
                     )}
@@ -1472,6 +1511,38 @@ export default function GardenerConsole({
                           </div>
                         ) : (
                           <>
+                            {/* 2-Step Completion Progress Strip */}
+                            <div className="grid grid-cols-2 gap-2 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => setFieldTab('proof')}
+                                className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left font-medium cursor-pointer ${
+                                  activePhotosReady
+                                    ? 'border-[#C6DBC9] bg-[#F2F7F3] text-[#1B5E3A]'
+                                    : 'border-[#E6C2B2] bg-[#FDF6F2] text-[#8F3E21]'
+                                }`}
+                              >
+                                {activePhotosReady ? (
+                                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                                ) : (
+                                  <Camera className="h-4 w-4 shrink-0" />
+                                )}
+                                <span className="min-w-0 truncate">
+                                  1. Photos ({activePhotoCount}/{MIN_COMPLETION_PHOTOS})
+                                </span>
+                              </button>
+                              <div
+                                className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 font-medium ${
+                                  activePhotosReady
+                                    ? 'border-[#1B3B2B]/30 bg-[#FAF8F4] text-[#1B3B2B]'
+                                    : 'border-[#E4DFD4] bg-[#F5F3EE] text-[#8C8678]'
+                                }`}
+                              >
+                                <KeyRound className="h-4 w-4 shrink-0" />
+                                <span className="truncate">2. Customer OTP</span>
+                              </div>
+                            </div>
+
                             {/* Minimal visual lock banner */}
                             <div className="flex items-center gap-3 rounded-2xl bg-[#FDF7EE] p-3.5 text-[#6C4718]">
                               <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F6E4C5] text-[#9A5B13]">
@@ -1485,27 +1556,31 @@ export default function GardenerConsole({
                               </div>
                             </div>
 
-                            {/* Visual reminder to capture proof first */}
-                            {(activeOrder.completionProofs?.length ?? 0) === 0 && (
+                            {/* Gate banner requiring at least 3 photos (video optional) before OTP */}
+                            {!activePhotosReady && (
                               <button
                                 type="button"
                                 onClick={() => setFieldTab('proof')}
-                                className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl border border-dashed border-[#C25E3A] bg-[#FDF6F2] px-4 text-sm font-semibold text-[#8F3E21] cursor-pointer"
+                                className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl border border-dashed border-[#C25E3A] bg-[#FDF6F2] px-4 py-2.5 text-left text-sm font-semibold text-[#8F3E21] cursor-pointer"
                               >
                                 <span className="inline-flex items-center gap-2">
-                                  <Camera className="h-5 w-5" />
-                                  {t.needProofTip}
+                                  <Camera className="h-5 w-5 shrink-0" />
+                                  <span>
+                                    Upload {activePhotosRemaining} more photo
+                                    {activePhotosRemaining === 1 ? '' : 's'} to unlock OTP ({activePhotoCount}/
+                                    {MIN_COMPLETION_PHOTOS} · video optional)
+                                  </span>
                                 </span>
-                                <span>→ {t.goProof}</span>
+                                <span className="shrink-0">→ {t.goProof}</span>
                               </button>
                             )}
 
-                            {/* Step 1: Send OTP Button */}
+                            {/* Step 1: Send OTP Button (disabled until 3+ photos uploaded) */}
                             <button
                               type="button"
-                              disabled={sendingOtp}
+                              disabled={sendingOtp || !activePhotosReady}
                               onClick={() => void handleSendCompletionOtp()}
-                              className="flex min-h-[56px] w-full items-center justify-center gap-2.5 rounded-2xl bg-[#1B3B2B] text-base font-semibold text-white hover:bg-[#152F22] disabled:opacity-60 cursor-pointer"
+                              className="flex min-h-[56px] w-full items-center justify-center gap-2.5 rounded-2xl bg-[#1B3B2B] text-base font-semibold text-white hover:bg-[#152F22] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                             >
                               <MessageCircle className="h-5 w-5" />
                               {sendingOtp
@@ -1515,7 +1590,7 @@ export default function GardenerConsole({
                                   : t.sendOtp}
                             </button>
 
-                            {sandboxOtpHint && (
+                            {sandboxOtpHint && activePhotosReady && (
                               <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#C6DBC9] bg-[#F2F7F3] px-4 py-3 text-[#1B5E3A]">
                                 <span className="inline-flex items-center gap-2 text-xs font-semibold">
                                   <ShieldCheck className="h-4 w-4 shrink-0" />
@@ -1527,7 +1602,7 @@ export default function GardenerConsole({
                               </div>
                             )}
 
-                            {/* Step 2: 6 Big OTP Digit Boxes */}
+                            {/* Step 2: 6 Big OTP Digit Boxes (disabled until 3+ photos uploaded) */}
                             <form
                               onSubmit={(e) => void handleVerifyCompletionOtp(e)}
                               className="space-y-4 border-t border-[#F0ECE4] pt-4"
@@ -1540,21 +1615,22 @@ export default function GardenerConsole({
                               <VisualOtpBoxes
                                 value={otpInput}
                                 onChange={setOtpInput}
-                                disabled={verifyingOtp}
+                                disabled={verifyingOtp || !activePhotosReady}
                               />
 
                               <input
                                 type="text"
                                 value={careNotes}
                                 onChange={(e) => setCareNotes(e.target.value)}
+                                disabled={!activePhotosReady}
                                 placeholder={`${t.careNoteLabel}: ${t.careNotePlaceholder}`}
-                                className="min-h-[46px] w-full rounded-xl border border-[#E4DFD4] bg-[#FAF8F4] px-3.5 text-sm"
+                                className="min-h-[46px] w-full rounded-xl border border-[#E4DFD4] bg-[#FAF8F4] px-3.5 text-sm disabled:opacity-50"
                               />
 
                               <button
                                 type="submit"
-                                disabled={verifyingOtp || otpInput.length !== 6}
-                                className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl bg-[#C25E3A] text-base font-semibold text-white hover:bg-[#AA502F] disabled:opacity-45 cursor-pointer"
+                                disabled={verifyingOtp || !activePhotosReady || otpInput.length !== 6}
+                                className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl bg-[#C25E3A] text-base font-semibold text-white hover:bg-[#AA502F] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                               >
                                 <CheckCircle2 className="h-5 w-5" />
                                 {verifyingOtp ? t.verifying : t.verifyComplete}

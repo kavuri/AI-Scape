@@ -10,16 +10,24 @@ export async function GET(req: Request) {
   const scale: ProjectScale =
     rawScale === 'large' || rawScale === 'medium' ? rawScale : 'small';
   const leadDays = Number(url.searchParams.get('leadDays')) || (scale === 'large' ? 4 : scale === 'medium' ? 3 : 2);
+  const rawSetupDays = Number(url.searchParams.get('setupDays'));
+  const rawSetupHours = Number(url.searchParams.get('setupHours'));
+  const setupDays = Number.isFinite(rawSetupDays) && rawSetupDays > 0 ? rawSetupDays : undefined;
+  const setupHours = Number.isFinite(rawSetupHours) && rawSetupHours > 0 ? rawSetupHours : undefined;
 
   const days = getBookableSlotsForCustomer({
     scale,
     leadDays,
+    setupDays,
+    setupHours,
     daysAhead: 7,
   });
 
   return NextResponse.json({
     scale,
     leadDays,
+    setupDays,
+    setupHours,
     days,
   });
 }

@@ -296,20 +296,25 @@ export function FinalizeOrderModal({
   const netTokenPayable = Math.max(0, grossTokenAmount - designPassCredit);
   const balanceOnCompletion = Math.max(0, discountedTotalAmount - grossTokenAmount);
 
-  // Fetch live bookable slots when entering Step 2
+  // Fetch live bookable slots matched to project scale & setup duration when entering Step 2
   useEffect(() => {
     if (step !== 2 || dispatchedOrder) return;
     let active = true;
     setLoadingSlots(true);
     fetch(
-      `/api/customer/slots?scale=${encodeURIComponent(setupEstimate.scale)}&leadDays=${setupEstimate.leadDays}`
+      `/api/customer/slots?scale=${encodeURIComponent(setupEstimate.scale)}&leadDays=${setupEstimate.leadDays}&setupDays=${setupEstimate.setupDays}&setupHours=${setupEstimate.setupHours}`
     )
       .then((res) => (res.ok ? res.json() : { days: [] }))
       .then((data: { days?: BookableSlotOption[] }) => {
         if (!active) return;
         const days = Array.isArray(data.days) ? data.days : [];
         setAvailableDays(days);
-        if (!preferredDate && days.length > 0) {
+        const selectionStillValid = days.some(
+          (d) =>
+            d.date === preferredDate &&
+            d.slots.some((s) => s.label === preferredSlot && s.available)
+        );
+        if (!selectionStillValid && days.length > 0) {
           const firstWithSlot =
             days.find((d) => d.slots.some((s) => s.available)) || days[0];
           const firstSlot =
@@ -328,7 +333,14 @@ export function FinalizeOrderModal({
     return () => {
       active = false;
     };
-  }, [step, setupEstimate.scale, setupEstimate.leadDays, dispatchedOrder, preferredDate]);
+  }, [
+    step,
+    setupEstimate.scale,
+    setupEstimate.leadDays,
+    setupEstimate.setupDays,
+    setupEstimate.setupHours,
+    dispatchedOrder,
+  ]);
 
   const updateItemQty = (index: number, delta: number) => {
     setEditableItems((prev) =>
@@ -900,7 +912,8 @@ export function FinalizeOrderModal({
                     Choose an Available Gardener Slot
                   </div>
                   <span className="text-[11px] text-[#5B635C]">
-                    Earliest arrival: <strong>{setupEstimate.leadDays} days</strong> (sourcing lead time)
+                    Est. setup: <strong>{setupEstimate.setupLabel}</strong> · Earliest arrival:{' '}
+                    <strong>{setupEstimate.leadDays} days</strong>
                   </span>
                 </div>
 

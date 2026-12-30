@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Camera,
+  CheckCircle2,
   ImagePlus,
   Loader2,
   Play,
@@ -11,7 +13,10 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import type { GardenerCompletionProof } from '@/lib/types';
+import {
+  MIN_COMPLETION_PHOTOS,
+  type GardenerCompletionProof,
+} from '@/lib/types';
 import type { GardenerCopy } from './gardenerI18n';
 import { ProgressRing } from './GardenerVisuals';
 
@@ -22,6 +27,7 @@ interface GardenerMediaCaptureProps {
   copy: GardenerCopy;
   onProofUploaded: (proof: GardenerCompletionProof) => void;
   onProofRemoved: (proofId: string) => void;
+  onProceedToOtp?: () => void;
   onError: (msg: string) => void;
 }
 
@@ -32,8 +38,13 @@ export function GardenerMediaCapture({
   copy,
   onProofUploaded,
   onProofRemoved,
+  onProceedToOtp,
   onError,
 }: GardenerMediaCaptureProps) {
+  const photoCount = proofs.filter((p) => p.mediaType === 'image').length;
+  const videoCount = proofs.filter((p) => p.mediaType === 'video').length;
+  const photosReady = photoCount >= MIN_COMPLETION_PHOTOS;
+  const photosRemaining = Math.max(0, MIN_COMPLETION_PHOTOS - photoCount);
   const [caption, setCaption] = useState('');
   const [uploading, setUploading] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
@@ -262,33 +273,55 @@ export function GardenerMediaCapture({
     <div className="space-y-4">
       {!locked && (
         <div className="rounded-2xl border border-[#E4DFD4] bg-white p-4 space-y-4">
-          {/* Header with visual ring counter */}
-          <div className="flex items-center justify-between gap-3">
+          {/* Header with visual ring counter tracking minimum 3 required photos */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <ProgressRing
-                value={proofs.length}
-                max={12}
-                size={48}
+                value={Math.min(photoCount, MIN_COMPLETION_PHOTOS)}
+                max={MIN_COMPLETION_PHOTOS}
+                size={50}
                 stroke={5}
-                color="#1B3B2B"
-                label={`${proofs.length}`}
+                color={photosReady ? '#1B5E3A' : '#C25E3A'}
+                label={`${Math.min(photoCount, MIN_COMPLETION_PHOTOS)}/${MIN_COMPLETION_PHOTOS}`}
               />
               <div>
                 <h4 className="text-base font-semibold text-[#1D241E]">
                   {copy.tabProof}
                 </h4>
-                <div className="font-mono-tabular text-xs text-[#7A7467]">
-                  {proofs.length} / 12 · {copy.uploadedCount}
+                <div className="font-mono-tabular text-xs text-[#5C584F]">
+                  {photoCount} / {MIN_COMPLETION_PHOTOS} required photos
+                  {videoCount > 0 ? ` · ${videoCount} video${videoCount === 1 ? '' : 's'}` : ''}
+                  {' '}· video optional
                 </div>
               </div>
             </div>
-            {uploading && (
+            {uploading ? (
               <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B3B2B]">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 {copy.uploading}
               </div>
+            ) : photosReady ? (
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1B5E3A]">
+                <CheckCircle2 className="h-4 w-4" />
+                Ready for OTP
+              </span>
+            ) : (
+              <span className="text-xs font-semibold text-[#9A4B35]">
+                {photosRemaining} more photo{photosRemaining === 1 ? '' : 's'} required
+              </span>
             )}
           </div>
+
+          {photosReady && onProceedToOtp && (
+            <button
+              type="button"
+              onClick={onProceedToOtp}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#1B5E3A] px-4 text-sm font-semibold text-white hover:bg-[#154A2E] transition-colors cursor-pointer"
+            >
+              <span>Proceed to Customer OTP</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          )}
 
           {/* 3 Big Visual Action Tiles */}
           <div className="grid grid-cols-3 gap-2.5">
@@ -296,24 +329,26 @@ export function GardenerMediaCapture({
               type="button"
               disabled={uploading}
               onClick={() => void startCamera('photo')}
-              className="flex min-h-[104px] flex-col items-center justify-center gap-2 rounded-2xl bg-[#1B3B2B] p-3 text-white transition-transform active:scale-[0.98] hover:bg-[#152F22] cursor-pointer disabled:opacity-60"
+              className="flex min-h-[104px] flex-col items-center justify-center gap-1.5 rounded-2xl bg-[#1B3B2B] p-3 text-white transition-transform active:scale-[0.98] hover:bg-[#152F22] cursor-pointer disabled:opacity-60"
             >
               <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/15">
                 <Camera className="h-6 w-6" />
               </span>
               <span className="text-xs font-semibold whitespace-nowrap">{copy.takePhoto}</span>
+              <span className="text-[10px] text-white/75">Min {MIN_COMPLETION_PHOTOS} req.</span>
             </button>
 
             <button
               type="button"
               disabled={uploading}
               onClick={() => void startCamera('video')}
-              className="flex min-h-[104px] flex-col items-center justify-center gap-2 rounded-2xl bg-[#C25E3A] p-3 text-white transition-transform active:scale-[0.98] hover:bg-[#A94E2E] cursor-pointer disabled:opacity-60"
+              className="flex min-h-[104px] flex-col items-center justify-center gap-1.5 rounded-2xl bg-[#C25E3A] p-3 text-white transition-transform active:scale-[0.98] hover:bg-[#A94E2E] cursor-pointer disabled:opacity-60"
             >
               <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/15">
                 <Video className="h-6 w-6" />
               </span>
               <span className="text-xs font-semibold whitespace-nowrap">{copy.recordVideo}</span>
+              <span className="text-[10px] text-white/80">Optional</span>
             </button>
 
             <button

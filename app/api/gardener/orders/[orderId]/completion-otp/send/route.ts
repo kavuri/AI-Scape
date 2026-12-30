@@ -8,6 +8,8 @@ import { issueCompletionOtp } from '@/lib/server/gardenerOtp';
 import { getAuthorizedGardenerOrder } from '@/lib/server/ownerStore';
 import { sendWhatsAppMessage } from '@/lib/server/whatsapp';
 
+import { MIN_COMPLETION_PHOTOS } from '@/lib/types';
+
 export const runtime = 'nodejs';
 
 export async function POST(
@@ -38,6 +40,20 @@ export async function POST(
     );
   }
 
+  const photoCount = (order.completionProofs || []).filter(
+    (p) => p.mediaType === 'image'
+  ).length;
+  if (photoCount < MIN_COMPLETION_PHOTOS) {
+    return NextResponse.json(
+      {
+        error: `Please upload at least ${MIN_COMPLETION_PHOTOS} completion photos before requesting the customer OTP (${photoCount}/${MIN_COMPLETION_PHOTOS} uploaded). Video is optional.`,
+        photoCount,
+        requiredPhotos: MIN_COMPLETION_PHOTOS,
+      },
+      { status: 400 }
+    );
+  }
+
   const issued = issueCompletionOtp({
     orderId: order.orderId,
     customerPhone: order.customerPhone,
@@ -48,9 +64,7 @@ export async function POST(
   }
 
   order.completionOtpSentAt = issued.sentAt;
-  if ((order.completionProofs?.length ?? 0) > 0 || order.gardenerProgress === 'at_site') {
-    order.gardenerProgress = 'awaiting_otp';
-  }
+  order.gardenerProgress = 'awaiting_otp';
 
   // Send OTP to the customer over WhatsApp (live Cloud API or sandbox log)
   const customerPhone = normalizePhoneNumber(order.customerPhone);

@@ -1,31 +1,32 @@
 import crypto from 'node:crypto';
-import type {
-  AvailabilityStatus,
-  CustomerFeedback,
-  DispatchedWorkOrder,
-  GardenerAvailabilityEntry,
-  GardenerCompletionProof,
-  GardenerJobStage,
-  GardenerPaymentTerms,
-  GardenerPorterVanInfo,
-  GardenerSpecialItemRequest,
-  GardenerWorkspaceResponse,
-  JobCallSheet,
-  MaterialInvoiceCategory,
-  MaterialsInvoice,
-  MaterialsInvoiceItem,
-  NurseryCatalogItem,
-  NurseryCategory,
-  NurseryContract,
-  OwnerFeedbackStats,
-  OwnerGardener,
-  OwnerNotification,
-  OwnerOverviewResponse,
-  OwnerSalesMetrics,
-  OwnerWorkOrder,
-  ProcurementLineItem,
-  ProcurementOrder,
-  ProjectScale,
+import {
+  MIN_COMPLETION_PHOTOS,
+  type AvailabilityStatus,
+  type CustomerFeedback,
+  type DispatchedWorkOrder,
+  type GardenerAvailabilityEntry,
+  type GardenerCompletionProof,
+  type GardenerJobStage,
+  type GardenerPaymentTerms,
+  type GardenerPorterVanInfo,
+  type GardenerSpecialItemRequest,
+  type GardenerWorkspaceResponse,
+  type JobCallSheet,
+  type MaterialInvoiceCategory,
+  type MaterialsInvoice,
+  type MaterialsInvoiceItem,
+  type NurseryCatalogItem,
+  type NurseryCategory,
+  type NurseryContract,
+  type OwnerFeedbackStats,
+  type OwnerGardener,
+  type OwnerNotification,
+  type OwnerOverviewResponse,
+  type OwnerSalesMetrics,
+  type OwnerWorkOrder,
+  type ProcurementLineItem,
+  type ProcurementOrder,
+  type ProjectScale,
 } from '@/lib/types';
 import {
   getOfferStatsForOwner,
@@ -1499,6 +1500,8 @@ export function getOwnerWorkOrderById(orderId: string): OwnerWorkOrder | null {
 export function getBookableSlotsForCustomer(params: {
   scale: ProjectScale;
   leadDays: number;
+  setupDays?: number;
+  setupHours?: number;
   daysAhead?: number;
 }): Array<{
   date: string;
@@ -1520,6 +1523,23 @@ export function getBookableSlotsForCustomer(params: {
   );
   const startDay = Math.max(1, Math.min(7, Math.round(params.leadDays || 2)));
   const count = Math.max(4, Math.min(12, Math.round(params.daysAhead || 7)));
+  const setupDays =
+    typeof params.setupDays === 'number' && Number.isFinite(params.setupDays) && params.setupDays > 0
+      ? params.setupDays
+      : params.scale === 'large'
+        ? 1.5
+        : params.scale === 'medium'
+          ? 1
+          : 0.5;
+  const requiresFullDay = setupDays >= 1;
+  const durationLabel =
+    setupDays <= 0.5
+      ? '4 hrs'
+      : setupDays === 1
+        ? '8 hrs'
+        : setupDays === 1.5
+          ? '1.5 days'
+          : `${setupDays} days`;
 
   const results = [];
   for (let i = 0; i < count; i++) {
@@ -1533,6 +1553,14 @@ export function getBookableSlotsForCustomer(params: {
       day: 'numeric',
       month: 'short',
     });
+
+    const fullDayCount = eligibleGardeners.filter((g) => {
+      const entry = state.availability.find(
+        (a) => a.gardenerId === g.id && a.date === iso
+      );
+      if (!entry) return true;
+      return entry.status === 'available';
+    }).length;
 
     const morningCount = eligibleGardeners.filter((g) => {
       const entry = state.availability.find(
@@ -1554,39 +1582,56 @@ export function getBookableSlotsForCustomer(params: {
       return false;
     }).length;
 
-    const slots = isWeekend
+    const slots = requiresFullDay
       ? [
           {
-            slotId: `${iso}_weekend_morning`,
-            label: 'Weekend Morning (9:30 AM – 1:00 PM)',
-            availableGardeners: morningCount,
-            recommended: i === 0 && morningCount > 0,
-            available: morningCount > 0,
-          },
-          {
-            slotId: `${iso}_afternoon`,
-            label: 'Afternoon (2:00 PM – 5:00 PM)',
-            availableGardeners: afternoonCount,
-            recommended: i === 0 && morningCount === 0 && afternoonCount > 0,
-            available: afternoonCount > 0,
+            slotId: `${iso}_${setupDays > 1 ? 'multiday' : 'fullday'}`,
+            label:
+              setupDays > 1
+                ? isWeekend
+                  ? `Weekend Multi-Day Start (9:30 AM – 5:30 PM · ${durationLabel})`
+                  : `Multi-Day Start (9:00 AM – 5:00 PM · ${durationLabel})`
+                : isWeekend
+                  ? `Weekend Full Day (9:30 AM – 5:30 PM · ${durationLabel})`
+                  : `Full Day (9:00 AM – 5:00 PM · ${durationLabel})`,
+            availableGardeners: fullDayCount,
+            recommended: i === 0 && fullDayCount > 0,
+            available: fullDayCount > 0,
           },
         ]
-      : [
-          {
-            slotId: `${iso}_morning`,
-            label: 'Morning (9:00 AM – 12:00 PM)',
-            availableGardeners: morningCount,
-            recommended: i === 0 && morningCount > 0,
-            available: morningCount > 0,
-          },
-          {
-            slotId: `${iso}_afternoon`,
-            label: 'Afternoon (2:00 PM – 5:00 PM)',
-            availableGardeners: afternoonCount,
-            recommended: i === 0 && morningCount === 0 && afternoonCount > 0,
-            available: afternoonCount > 0,
-          },
-        ];
+      : isWeekend
+        ? [
+            {
+              slotId: `${iso}_weekend_morning`,
+              label: `Weekend Morning (9:30 AM – 1:30 PM · ${durationLabel})`,
+              availableGardeners: morningCount,
+              recommended: i === 0 && morningCount > 0,
+              available: morningCount > 0,
+            },
+            {
+              slotId: `${iso}_weekend_afternoon`,
+              label: `Weekend Afternoon (2:00 PM – 6:00 PM · ${durationLabel})`,
+              availableGardeners: afternoonCount,
+              recommended: i === 0 && morningCount === 0 && afternoonCount > 0,
+              available: afternoonCount > 0,
+            },
+          ]
+        : [
+            {
+              slotId: `${iso}_morning`,
+              label: `Morning (9:00 AM – 1:00 PM · ${durationLabel})`,
+              availableGardeners: morningCount,
+              recommended: i === 0 && morningCount > 0,
+              available: morningCount > 0,
+            },
+            {
+              slotId: `${iso}_afternoon`,
+              label: `Afternoon (2:00 PM – 6:00 PM · ${durationLabel})`,
+              availableGardeners: afternoonCount,
+              recommended: i === 0 && morningCount === 0 && afternoonCount > 0,
+              available: afternoonCount > 0,
+            },
+          ];
 
     results.push({ date: iso, weekday, displayDate, slots });
   }
@@ -1832,8 +1877,24 @@ export function addGardenerCompletionProof(params: {
   proofs.unshift(record);
   order.completionProofs = proofs;
 
-  if (!order.gardenerProgress || order.gardenerProgress === 'at_site' || order.gardenerProgress === 'in_transit' || order.gardenerProgress === 'picked_up_loaded' || order.gardenerProgress === 'assigned') {
-    order.gardenerProgress = 'awaiting_otp';
+  const photoCount = proofs.filter((p) => p.mediaType === 'image').length;
+  if (photoCount >= MIN_COMPLETION_PHOTOS) {
+    if (
+      !order.gardenerProgress ||
+      order.gardenerProgress === 'at_site' ||
+      order.gardenerProgress === 'in_transit' ||
+      order.gardenerProgress === 'picked_up_loaded' ||
+      order.gardenerProgress === 'assigned'
+    ) {
+      order.gardenerProgress = 'awaiting_otp';
+    }
+  } else if (
+    !order.gardenerProgress ||
+    order.gardenerProgress === 'in_transit' ||
+    order.gardenerProgress === 'picked_up_loaded' ||
+    order.gardenerProgress === 'assigned'
+  ) {
+    order.gardenerProgress = 'at_site';
   }
 
   return { ok: true, proof: record, order };
@@ -1860,6 +1921,10 @@ export function removeGardenerCompletionProof(params: {
   order.completionProofs = (order.completionProofs || []).filter(
     (p) => p.id !== params.proofId
   );
+  const remainingPhotos = order.completionProofs.filter((p) => p.mediaType === 'image').length;
+  if (remainingPhotos < MIN_COMPLETION_PHOTOS && order.gardenerProgress === 'awaiting_otp') {
+    order.gardenerProgress = 'at_site';
+  }
   return { ok: true, order };
 }
 
