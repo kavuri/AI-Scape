@@ -13,7 +13,6 @@ import {
   Bookmark,
   BookmarkCheck,
   Calendar,
-  Camera,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -99,6 +98,7 @@ interface StudioWorkspacePanelProps {
   activeLightCondition: string;
   environmentConditions?: EnvironmentConditions;
   spaceDimensions?: SpaceDimensions | null;
+  additionalImageUrls?: string[];
   locatingGps: boolean;
   inspectedBeforeAfter: BeforeAfterArtifact | null;
   latestDesignPlan: DesignPlanArtifact | null;
@@ -124,7 +124,6 @@ interface StudioWorkspacePanelProps {
   onLightChange: (light: string) => void;
   onEnvironmentChange?: (next: EnvironmentConditions) => void;
   onSpaceDimensionsChange?: (next: SpaceDimensions | null) => void;
-  onOpenMeasureModal?: () => void;
   onDetectGps: () => void;
   onClearImage: () => void;
   isCurrentDesignSaved?: boolean;
@@ -801,6 +800,7 @@ export function StudioWorkspacePanel({
   activeLightCondition,
   environmentConditions,
   spaceDimensions = null,
+  additionalImageUrls = [],
   locatingGps,
   inspectedBeforeAfter,
   latestDesignPlan,
@@ -825,7 +825,6 @@ export function StudioWorkspacePanel({
   onLightChange,
   onEnvironmentChange,
   onSpaceDimensionsChange,
-  onOpenMeasureModal,
   onDetectGps,
   onClearImage,
   isCurrentDesignSaved = false,
@@ -851,6 +850,127 @@ export function StudioWorkspacePanel({
   };
   const resolvedMode: 'site' | 'orders' | 'saved' =
     panelMode ?? (activeTab === 'orders' ? 'orders' : activeTab === 'saved' ? 'saved' : 'site');
+
+  const [dimUnit, setDimUnit] = useState<'ft' | 'm'>(
+    spaceDimensions?.displayUnit || 'ft'
+  );
+  const [lengthText, setLengthText] = useState<string>(() => {
+    if (!spaceDimensions) return '';
+    return spaceDimensions.displayUnit === 'm'
+      ? String(roundDim(spaceDimensions.lengthFt / FEET_PER_METER, 2))
+      : String(roundDim(spaceDimensions.lengthFt, 1));
+  });
+  const [widthText, setWidthText] = useState<string>(() => {
+    if (!spaceDimensions) return '';
+    return spaceDimensions.displayUnit === 'm'
+      ? String(roundDim(spaceDimensions.widthFt / FEET_PER_METER, 2))
+      : String(roundDim(spaceDimensions.widthFt, 1));
+  });
+  const [heightText, setHeightText] = useState<string>(() => {
+    if (!spaceDimensions || spaceDimensions.heightFt === null) return '';
+    return spaceDimensions.displayUnit === 'm'
+      ? String(roundDim(spaceDimensions.heightFt / FEET_PER_METER, 2))
+      : String(roundDim(spaceDimensions.heightFt, 1));
+  });
+  const [dimError, setDimError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!spaceDimensions) {
+      setLengthText('');
+      setWidthText('');
+      setHeightText('');
+      setDimError(null);
+      return;
+    }
+    const u = spaceDimensions.displayUnit;
+    setDimUnit(u);
+    setLengthText(
+      u === 'm'
+        ? String(roundDim(spaceDimensions.lengthFt / FEET_PER_METER, 2))
+        : String(roundDim(spaceDimensions.lengthFt, 1))
+    );
+    setWidthText(
+      u === 'm'
+        ? String(roundDim(spaceDimensions.widthFt / FEET_PER_METER, 2))
+        : String(roundDim(spaceDimensions.widthFt, 1))
+    );
+    setHeightText(
+      spaceDimensions.heightFt === null
+        ? ''
+        : u === 'm'
+          ? String(roundDim(spaceDimensions.heightFt / FEET_PER_METER, 2))
+          : String(roundDim(spaceDimensions.heightFt, 1))
+    );
+  }, [spaceDimensions]);
+
+  const commitManualDimensions = (
+    nextL: string,
+    nextW: string,
+    nextH: string,
+    unit: 'ft' | 'm'
+  ) => {
+    if (!onSpaceDimensionsChange) return;
+    if (!nextL.trim() && !nextW.trim() && !nextH.trim()) {
+      setDimError(null);
+      onSpaceDimensionsChange(null);
+      return;
+    }
+    if (!nextL.trim() || !nextW.trim()) {
+      setDimError(null);
+      return;
+    }
+    const lNum = Number(nextL);
+    const wNum = Number(nextW);
+    const hNum = nextH.trim() ? Number(nextH) : null;
+    if (
+      !Number.isFinite(lNum) ||
+      !Number.isFinite(wNum) ||
+      (hNum !== null && !Number.isFinite(hNum))
+    ) {
+      setDimError('Enter valid numeric values.');
+      return;
+    }
+    const lFt = unit === 'm' ? lNum * FEET_PER_METER : lNum;
+    const wFt = unit === 'm' ? wNum * FEET_PER_METER : wNum;
+    const hFt = hNum === null ? null : unit === 'm' ? hNum * FEET_PER_METER : hNum;
+    const built = buildSpaceDimensions({
+      lengthFt: lFt,
+      widthFt: wFt,
+      heightFt: hFt,
+      displayUnit: unit,
+      method: 'manual',
+    });
+    if (!built) {
+      setDimError(
+        unit === 'm'
+          ? 'Enter 0.2–60 m for Length & Width (height up to 18 m).'
+          : 'Enter 0.5–200 ft for Length & Width (height up to 60 ft).'
+      );
+      return;
+    }
+    setDimError(null);
+    onSpaceDimensionsChange(built);
+  };
+
+  const handleToggleDimUnit = (nextUnit: 'ft' | 'm') => {
+    if (nextUnit === dimUnit) return;
+    const convert = (val: string) => {
+      if (!val.trim()) return '';
+      const n = Number(val);
+      if (!Number.isFinite(n) || n <= 0) return val;
+      return nextUnit === 'm'
+        ? String(roundDim(n / FEET_PER_METER, 2))
+        : String(roundDim(n * FEET_PER_METER, 1));
+    };
+    const nextL = convert(lengthText);
+    const nextW = convert(widthText);
+    const nextH = convert(heightText);
+    setDimUnit(nextUnit);
+    setLengthText(nextL);
+    setWidthText(nextW);
+    setHeightText(nextH);
+    commitManualDimensions(nextL, nextW, nextH, nextUnit);
+  };
 
   return (
     <aside className="flex h-full flex-col border-l border-[#E4DFD4] bg-[#FAF8F4]">
@@ -964,7 +1084,7 @@ export function StudioWorkspacePanel({
                 />
               </div>
 
-              {/* Space Dimensions & Camera Measure Section */}
+              {/* Space Dimensions (Manual Entry — camera measure temporarily hidden) */}
               <div className="space-y-2.5 border-t border-[#EFECE4] pt-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -973,69 +1093,153 @@ export function StudioWorkspacePanel({
                       Space Dimensions
                     </h3>
                     <p className="text-[11px] leading-relaxed text-[#6B746C] mt-0.5">
-                      Used with conditions to size pot &amp; plant counts accurately.
+                      Enter length &amp; width so pot and plant counts fit your space.
                     </p>
                   </div>
-                  {spaceDimensions && onSpaceDimensionsChange && (
-                    <button
-                      type="button"
-                      onClick={() => onSpaceDimensionsChange(null)}
-                      className="text-[11px] text-[#7A827A] hover:text-[#B9382C] cursor-pointer shrink-0"
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div
+                      className="inline-flex rounded-md border border-[#DCD6C9] bg-[#F4F1EA] p-0.5 text-[10px] font-medium"
+                      role="group"
+                      aria-label="Dimension unit"
                     >
-                      Clear
-                    </button>
-                  )}
+                      {(['ft', 'm'] as const).map((u) => (
+                        <button
+                          key={u}
+                          type="button"
+                          onClick={() => handleToggleDimUnit(u)}
+                          className={`min-h-[24px] rounded px-2 cursor-pointer transition-colors ${
+                            dimUnit === u
+                              ? 'bg-[#1B3B2B] text-[#FAF8F4]'
+                              : 'text-[#434B44] hover:text-[#181C18]'
+                          }`}
+                        >
+                          {u}
+                        </button>
+                      ))}
+                    </div>
+                    {spaceDimensions && onSpaceDimensionsChange && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLengthText('');
+                          setWidthText('');
+                          setHeightText('');
+                          setDimError(null);
+                          onSpaceDimensionsChange(null);
+                        }}
+                        className="text-[11px] text-[#7A827A] hover:text-[#B9382C] cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                {spaceDimensions ? (() => {
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label
+                      htmlFor="space-length-input"
+                      className="mb-1 block text-[11px] font-medium text-[#434B44]"
+                    >
+                      Length ({dimUnit})
+                    </label>
+                    <Input
+                      id="space-length-input"
+                      type="number"
+                      step="0.1"
+                      min="0.5"
+                      inputMode="decimal"
+                      placeholder={dimUnit === 'm' ? '3.0' : '10'}
+                      value={lengthText}
+                      onChange={(e) => {
+                        setLengthText(e.target.value);
+                        setDimError(null);
+                      }}
+                      onBlur={(e) =>
+                        commitManualDimensions(
+                          e.target.value,
+                          widthText,
+                          heightText,
+                          dimUnit
+                        )
+                      }
+                      className="h-9 bg-white px-2.5 text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="space-width-input"
+                      className="mb-1 block text-[11px] font-medium text-[#434B44]"
+                    >
+                      Width ({dimUnit})
+                    </label>
+                    <Input
+                      id="space-width-input"
+                      type="number"
+                      step="0.1"
+                      min="0.5"
+                      inputMode="decimal"
+                      placeholder={dimUnit === 'm' ? '1.4' : '4.5'}
+                      value={widthText}
+                      onChange={(e) => {
+                        setWidthText(e.target.value);
+                        setDimError(null);
+                      }}
+                      onBlur={(e) =>
+                        commitManualDimensions(
+                          lengthText,
+                          e.target.value,
+                          heightText,
+                          dimUnit
+                        )
+                      }
+                      className="h-9 bg-white px-2.5 text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="space-height-input"
+                      className="mb-1 block text-[11px] font-medium text-[#434B44]"
+                    >
+                      Height ({dimUnit})
+                    </label>
+                    <Input
+                      id="space-height-input"
+                      type="number"
+                      step="0.1"
+                      min="0.5"
+                      inputMode="decimal"
+                      placeholder="opt."
+                      value={heightText}
+                      onChange={(e) => {
+                        setHeightText(e.target.value);
+                        setDimError(null);
+                      }}
+                      onBlur={(e) =>
+                        commitManualDimensions(
+                          lengthText,
+                          widthText,
+                          e.target.value,
+                          dimUnit
+                        )
+                      }
+                      className="h-9 bg-white px-2.5 text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                {dimError && (
+                  <p className="text-[11px] font-medium text-[#B9382C]">{dimError}</p>
+                )}
+
+                {spaceDimensions && (() => {
                   const u = spaceDimensions.displayUnit;
                   const g = computeSpacePlantingGuidance(spaceDimensions);
-                  const displayVal = (ft: number | null) => {
-                    if (ft === null) return '';
-                    return u === 'm'
-                      ? String(roundDim(ft / FEET_PER_METER, 2))
-                      : String(roundDim(ft, 1));
-                  };
-                  const commitInline = (
-                    field: 'lengthFt' | 'widthFt' | 'heightFt',
-                    rawStr: string
-                  ) => {
-                    if (!onSpaceDimensionsChange) return;
-                    if (field === 'heightFt' && !rawStr.trim()) {
-                      const updated = buildSpaceDimensions({
-                        lengthFt: spaceDimensions.lengthFt,
-                        widthFt: spaceDimensions.widthFt,
-                        heightFt: null,
-                        displayUnit: u,
-                        method: 'manual',
-                      });
-                      if (updated) onSpaceDimensionsChange(updated);
-                      return;
-                    }
-                    const parsed = Number(rawStr);
-                    if (!Number.isFinite(parsed) || parsed <= 0) return;
-                    const ft = u === 'm' ? parsed * FEET_PER_METER : parsed;
-                    const updated = buildSpaceDimensions({
-                      lengthFt: field === 'lengthFt' ? ft : spaceDimensions.lengthFt,
-                      widthFt: field === 'widthFt' ? ft : spaceDimensions.widthFt,
-                      heightFt: field === 'heightFt' ? ft : spaceDimensions.heightFt,
-                      displayUnit: u,
-                      method: 'manual',
-                    });
-                    if (updated) onSpaceDimensionsChange(updated);
-                  };
                   return (
-                    <div className="space-y-2 rounded-xl border border-[#DCE6DF] bg-[#F3F7F4] p-3">
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="font-semibold text-[#1B3B2B] tabular-nums">
-                          {formatArea(spaceDimensions.areaSqFt, u)} ·{' '}
-                          {spaceDimensions.method === 'ar_webxr'
-                            ? 'AR Measured'
-                            : spaceDimensions.method === 'camera_scale'
-                              ? 'Camera Measured'
-                              : 'Manual'}
-                        </span>
-                        <span className="text-[#4F6357] tabular-nums">
+                    <div className="space-y-1 rounded-xl border border-[#DCE6DF] bg-[#F3F7F4] px-3 py-2 text-[11px]">
+                      <div className="flex items-center justify-between gap-2 font-semibold text-[#1B3B2B] tabular-nums">
+                        <span>Area: {formatArea(spaceDimensions.areaSqFt, u)}</span>
+                        <span className="font-normal text-[#4F6357]">
                           {formatLength(spaceDimensions.lengthFt, u)} ×{' '}
                           {formatLength(spaceDimensions.widthFt, u)}
                           {spaceDimensions.heightFt !== null
@@ -1043,57 +1247,14 @@ export function StudioWorkspacePanel({
                             : ''}
                         </span>
                       </div>
-
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {([
-                          { key: 'lengthFt', label: `L (${u})`, val: displayVal(spaceDimensions.lengthFt) },
-                          { key: 'widthFt', label: `W (${u})`, val: displayVal(spaceDimensions.widthFt) },
-                          { key: 'heightFt', label: `H (${u})`, val: displayVal(spaceDimensions.heightFt) },
-                        ] as const).map((fld) => (
-                          <div key={fld.key}>
-                            <label className="mb-0.5 block text-[10px] font-medium text-[#4F6357]">
-                              {fld.label}
-                            </label>
-                            <Input
-                              key={`${fld.key}-${fld.val}-${u}`}
-                              type="number"
-                              step="0.1"
-                              min="0.5"
-                              inputMode="decimal"
-                              defaultValue={fld.val}
-                              placeholder={fld.key === 'heightFt' ? 'opt.' : ''}
-                              onBlur={(e) => commitInline(fld.key, e.target.value)}
-                              className="h-8 bg-white px-2 text-xs tabular-nums"
-                            />
-                          </div>
-                        ))}
-                      </div>
-
-                      <p className="text-[11px] leading-snug text-[#2D4538]">
+                      <p className="leading-snug text-[#2D4538]">
                         Fits ~<strong className="text-[#1B3B2B]">{g.totalPlantsMin}–{g.totalPlantsMax} plants</strong>{' '}
                         ({g.floorPotsMin}–{g.floorPotsMax} floor pots, {g.railingPlantersMin}–{g.railingPlantersMax} railing
                         {g.hangingBasketsMax > 0 ? `, ${g.hangingBasketsMin}–${g.hangingBasketsMax} hanging` : ''}).
                       </p>
                     </div>
                   );
-                })() : (
-                  <p className="rounded-xl border border-dashed border-[#D8D1C4] bg-[#FAF8F4] px-3 py-2 text-[11px] text-[#6B746C]">
-                    No measurements saved yet — measure with your camera so proposals match your real space.
-                  </p>
-                )}
-
-                {onOpenMeasureModal && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={spaceDimensions ? 'outline' : 'subtle'}
-                    onClick={onOpenMeasureModal}
-                    className="w-full min-h-[40px] text-xs"
-                  >
-                    <Camera className="h-3.5 w-3.5" />
-                    {spaceDimensions ? 'Remeasure with Camera' : 'Measure Space with Camera'}
-                  </Button>
-                )}
+                })()}
               </div>
             </section>
 
@@ -1120,6 +1281,22 @@ export function StudioWorkspacePanel({
                     referrerPolicy="no-referrer"
                     className="aspect-[16/10] w-full object-cover"
                   />
+                  {additionalImageUrls.length > 0 && (
+                    <div className="flex items-center gap-1.5 border-t border-[#EFECE4] bg-[#FAF8F4] px-2.5 py-2 overflow-x-auto">
+                      {additionalImageUrls.map((url, idx) => (
+                        <img
+                          key={`side-ang-${idx}`}
+                          src={url}
+                          alt={`Angle ${idx + 2}`}
+                          referrerPolicy="no-referrer"
+                          className="h-10 w-14 shrink-0 rounded-md object-cover border border-[#DCD6C9]"
+                        />
+                      ))}
+                      <span className="text-[10px] font-medium text-[#5B635C] whitespace-nowrap pl-1">
+                        {additionalImageUrls.length + 1} angles
+                      </span>
+                    </div>
+                  )}
                   <div className="space-y-2 bg-white px-3 py-2.5 border-t border-[#EFECE4]">
                     <Button
                       type="button"

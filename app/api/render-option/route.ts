@@ -11,6 +11,9 @@ export async function POST(req: Request) {
       mimeType?: string;
       editInstructions?: string;
       styleLabel?: string;
+      referenceAfterBase64?: string;
+      referenceAfterMimeType?: string;
+      angleLabel?: string;
     };
 
     if (!body.imageBase64 || !body.editInstructions) {
@@ -25,6 +28,9 @@ export async function POST(req: Request) {
       mimeType: body.mimeType || 'image/jpeg',
       editInstructions: body.editInstructions,
       styleLabel: body.styleLabel,
+      referenceAfterBase64: body.referenceAfterBase64,
+      referenceAfterMimeType: body.referenceAfterMimeType,
+      angleLabel: body.angleLabel,
     });
 
     return NextResponse.json(rendered);

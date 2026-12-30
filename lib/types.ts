@@ -107,6 +107,14 @@ export interface CareMaterialRecommendation {
   sampleVendorListings: CareMaterialVendorListing[];
 }
 
+export interface LandscapePerspectiveView {
+  angleIndex: number;
+  label: string;
+  beforeImageUrl: string;
+  afterImageUrl?: string;
+  imageError?: string;
+}
+
 export interface LandscapeOptionItem {
   id: string;
   optionNumber: number;
@@ -119,6 +127,7 @@ export interface LandscapeOptionItem {
   afterImageUrl?: string;
   imageError?: string;
   visualEditPrompt: string;
+  perspectiveViews?: LandscapePerspectiveView[];
   estimatedSetupTime: string;
   maintenanceLevel: 'Low' | 'Moderate' | 'Lush Care';
   currencyCode: string;
@@ -166,6 +175,7 @@ export interface LandscapeOptionsArtifact {
   climateNote: string;
   userRequestSummary: string;
   beforeImageUrl: string;
+  additionalBeforeImageUrls?: string[];
   options: LandscapeOptionItem[];
 }
 

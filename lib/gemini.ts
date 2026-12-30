@@ -6,6 +6,7 @@ import type {
   EnvironmentConditions,
   LandscapeOptionItem,
   LandscapeOptionsArtifact,
+  LandscapePerspectiveView,
   NurseryPlace,
   PlantRecommendation,
   SpaceDimensions,
@@ -176,15 +177,23 @@ export async function renderEditedSpacePhoto(params: {
   mimeType: string;
   editInstructions: string;
   styleLabel?: string;
+  referenceAfterBase64?: string;
+  referenceAfterMimeType?: string;
+  angleLabel?: string;
 }): Promise<{ afterImageUrl: string; caption: string }> {
   const ai = getGeminiClient();
+  const hasStyleRef = Boolean(params.referenceAfterBase64);
 
   const prompt = [
     'You are an expert architectural landscape visualizer editing a real customer photograph.',
     params.styleLabel ? `Target Landscape Direction: ${params.styleLabel}` : '',
+    params.angleLabel ? `Target Camera Perspective: ${params.angleLabel}` : '',
     `Landscape design to render: ${params.editInstructions}`,
+    hasStyleRef
+      ? 'MULTI-PERSPECTIVE CONSISTENCY RULE: The FIRST image is the exact raw camera angle to edit. The SECOND image is the ALREADY-APPROVED finished design rendered from another angle of the SAME space. Render the exact same plant species, planter styles/colors/materials, lighting fixtures, deck tiles/rugs, and layout aesthetic into the FIRST image so both angles clearly show the same completed installation from different perspectives.'
+      : '',
     'STRICT PRESERVATION RULES:',
-    '- Keep the EXACT original camera angle, focal length, balcony/room walls, railings, columns, doors/windows, floor plane, and exterior background view untouched.',
+    '- Keep the EXACT original camera angle, focal length, balcony/room walls, railings, columns, doors/windows, floor plane, and exterior background view of the FIRST image untouched.',
     '- Naturally place the specified plants, hanging baskets, railing boxes, floor planters, outdoor rugs/deck tiles, trellises, and warm subtle garden lights inside the real space.',
     '- Match natural daylight direction, shadows, perspective, and surface reflections so it looks like a real photograph taken after installation.',
     '- Never add text labels, watermarks, price tags, or split frames.',
@@ -192,21 +201,33 @@ export async function renderEditedSpacePhoto(params: {
     .filter(Boolean)
     .join('\n');
 
+  const requestParts: Array<
+    { text: string } | { inlineData: { mimeType: string; data: string } }
+  > = [
+    {
+      inlineData: {
+        mimeType: params.mimeType || 'image/jpeg',
+        data: params.imageBase64,
+      },
+    },
+  ];
+  if (params.referenceAfterBase64) {
+    requestParts.push({
+      inlineData: {
+        mimeType: params.referenceAfterMimeType || 'image/png',
+        data: params.referenceAfterBase64,
+      },
+    });
+  }
+  requestParts.push({ text: prompt });
+
   let response;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       response = await ai.models.generateContent({
         model: IMAGE_EDIT_MODEL,
         contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: params.mimeType || 'image/jpeg',
-                data: params.imageBase64,
-              },
-            },
-            { text: prompt },
-          ],
+          parts: requestParts,
         },
       });
       break;
@@ -533,6 +554,7 @@ export async function executeGenerateLandscapeOptions(params: {
   imageBase64: string;
   mimeType: string;
   beforeImageUrl: string;
+  additionalImages?: Array<{ base64: string; mimeType: string; dataUrl: string }>;
   stylePreference: string;
   lightCondition: string;
   environmentConditions?: EnvironmentConditions;
@@ -608,8 +630,17 @@ export async function executeGenerateLandscapeOptions(params: {
     ? buildSpaceSizingPromptBlock(params.spaceDimensions)
     : '';
 
+  const extraImages = (params.additionalImages || []).slice(0, 3);
+  const multiAngleNote =
+    extraImages.length > 0
+      ? `MULTI-ANGLE INPUT: You are given ${extraImages.length + 1} photos of the SAME space taken from different perspectives (Image 1 is the primary angle; Images 2–${extraImages.length + 1} show additional corners, walls, or railings). Combine details from ALL photos to design a cohesive layout that fits every visible edge and corner realistically.`
+      : '';
+
   const planningPrompt = [
-    'Analyze the uploaded photograph of the customer space carefully (railing/wall structure, floor space, vertical height, and daylight).',
+    extraImages.length > 0
+      ? `Analyze ALL ${extraImages.length + 1} uploaded photographs of the same customer space carefully (combine railing/wall spans, corners, doors, floor space, vertical height, and daylight across every angle).`
+      : 'Analyze the uploaded photograph of the customer space carefully (railing/wall structure, floor space, vertical height, and daylight).',
+    multiAngleNote,
     `Create EXACTLY ${requestedCount} visually and spatially distinct landscaping layout option${requestedCount === 1 ? '' : 's'} tailored to this exact space in one JSON array.`,
     `City / Region: ${params.city}`,
     `Light Condition: ${env?.lightCondition || params.lightCondition}`,
@@ -634,17 +665,27 @@ export async function executeGenerateLandscapeOptions(params: {
     .filter(Boolean)
     .join('\n');
 
+  const planContents: Array<
+    { text: string } | { inlineData: { mimeType: string; data: string } }
+  > = [
+    {
+      inlineData: {
+        mimeType: params.mimeType || 'image/jpeg',
+        data: params.imageBase64,
+      },
+    },
+    ...extraImages.map((img) => ({
+      inlineData: {
+        mimeType: img.mimeType || 'image/jpeg',
+        data: img.base64,
+      },
+    })),
+    { text: planningPrompt },
+  ];
+
   const planRes = await ai.models.generateContent({
     model: TEXT_MODEL,
-    contents: [
-      {
-        inlineData: {
-          mimeType: params.mimeType || 'image/jpeg',
-          data: params.imageBase64,
-        },
-      },
-      { text: planningPrompt },
-    ],
+    contents: planContents,
     config: {
       responseMimeType: 'application/json',
       responseSchema: threeOptionsPlanSchema,
@@ -833,6 +874,24 @@ export async function executeGenerateLandscapeOptions(params: {
     const estimatedTotal = costItems.reduce((sum, r) => sum + r.totalPrice, 0);
     const tokenDepositAmount = computeTokenDeposit(estimatedTotal, currencyCode);
 
+    const perspectiveViews: LandscapePerspectiveView[] =
+      extraImages.length > 0
+        ? [
+            {
+              angleIndex: 0,
+              label: 'Angle 1 (Primary)',
+              beforeImageUrl: params.beforeImageUrl,
+              afterImageUrl,
+              imageError,
+            },
+            ...extraImages.map((img, i) => ({
+              angleIndex: i + 1,
+              label: `Angle ${i + 2}`,
+              beforeImageUrl: img.dataUrl,
+            })),
+          ]
+        : [];
+
     return {
       id: `opt-${Date.now()}-${optionNumber}-${Math.random().toString(36).slice(2, 6)}`,
       optionNumber,
@@ -845,6 +904,7 @@ export async function executeGenerateLandscapeOptions(params: {
       afterImageUrl,
       imageError,
       visualEditPrompt: opt.visualEditPrompt,
+      perspectiveViews: perspectiveViews.length > 0 ? perspectiveViews : undefined,
       estimatedSetupTime: opt.estimatedSetupTime || 'Half-day setup (3–4 hrs)',
       maintenanceLevel: opt.maintenanceLevel || 'Low',
       currencyCode,
@@ -868,6 +928,8 @@ export async function executeGenerateLandscapeOptions(params: {
     climateNote: parsed.climateNote || '',
     userRequestSummary: params.stylePreference,
     beforeImageUrl: params.beforeImageUrl,
+    additionalBeforeImageUrls:
+      extraImages.length > 0 ? extraImages.map((img) => img.dataUrl) : undefined,
     options,
   };
 }
@@ -1019,6 +1081,7 @@ export async function executeGenerateDesignPlan(params: {
   city: string;
   imageBase64?: string;
   mimeType?: string;
+  additionalImages?: Array<{ base64: string; mimeType: string; dataUrl: string }>;
 }): Promise<DesignPlanArtifact> {
   const ai = getGeminiClient();
   const env = params.environmentConditions;
@@ -1100,6 +1163,14 @@ export async function executeGenerateDesignPlan(params: {
       inlineData: {
         mimeType: params.mimeType || 'image/jpeg',
         data: params.imageBase64,
+      },
+    });
+  }
+  for (const extra of (params.additionalImages || []).slice(0, 3)) {
+    contents.push({
+      inlineData: {
+        mimeType: extra.mimeType || 'image/jpeg',
+        data: extra.base64,
       },
     });
   }

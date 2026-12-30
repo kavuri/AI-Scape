@@ -25,6 +25,11 @@ interface BatchRequestBody {
     styleLabel: string;
     layoutFocus?: string;
   }>;
+  additionalImages?: Array<{
+    base64: string;
+    mimeType?: string;
+    dataUrl: string;
+  }>;
 }
 
 export async function POST(req: Request) {
@@ -55,10 +60,32 @@ export async function POST(req: Request) {
       Math.max(1, Math.round(body.count ?? MAX_DESIGNS_PER_GALLERY))
     );
 
+    const sanitizedAdditionalImages = Array.isArray(body.additionalImages)
+      ? body.additionalImages
+          .filter(
+            (img): img is { base64: string; mimeType?: string; dataUrl: string } =>
+              Boolean(
+                img &&
+                  typeof img.base64 === 'string' &&
+                  img.base64.length > 0 &&
+                  typeof img.dataUrl === 'string' &&
+                  img.dataUrl.length > 0
+              )
+          )
+          .slice(0, 3)
+          .map((img) => ({
+            base64: img.base64,
+            mimeType: img.mimeType || 'image/jpeg',
+            dataUrl: img.dataUrl,
+          }))
+      : [];
+
     const gallery = await executeGenerateLandscapeOptions({
       imageBase64: body.imageBase64,
       mimeType: body.mimeType || 'image/jpeg',
       beforeImageUrl: body.beforeImageUrl,
+      additionalImages:
+        sanitizedAdditionalImages.length > 0 ? sanitizedAdditionalImages : undefined,
       stylePreference:
         body.stylePreference ||
         '9 spatially distinct landscaping layouts tailored to this space',

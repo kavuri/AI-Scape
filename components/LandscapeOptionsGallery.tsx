@@ -50,6 +50,7 @@ import type {
   EnvironmentConditions,
   LandscapeOptionItem,
   LandscapeOptionsArtifact,
+  LandscapePerspectiveView,
 } from '@/lib/types';
 
 const PAGE_SIZE = 3;
@@ -184,6 +185,8 @@ export function LandscapeOptionsGallery({
     'picture'
   );
   const [pictureMode, setPictureMode] = useState<'after' | 'slider'>('after');
+  const [activeAngleIndex, setActiveAngleIndex] = useState(0);
+  const [renderingAngleKey, setRenderingAngleKey] = useState<string | null>(null);
   const [showOriginalByOption, setShowOriginalByOption] = useState<
     Record<string, boolean>
   >({});
@@ -359,6 +362,7 @@ export function LandscapeOptionsGallery({
 
   const handleSelectDesign = (opt: LandscapeOptionItem, shouldScroll = true) => {
     setFocusedId(opt.id);
+    setActiveAngleIndex(0);
     setDetailTab('picture');
     setPictureMode('after');
     onSelectOption?.(artifact.id, opt, 'full');
@@ -462,6 +466,125 @@ export function LandscapeOptionsGallery({
       setOptions(updated);
     } finally {
       setRetryingId(null);
+    }
+  };
+
+  const getOptionPerspectives = useCallback(
+    (option: LandscapeOptionItem): LandscapePerspectiveView[] => {
+      if (option.perspectiveViews && option.perspectiveViews.length > 0) {
+        return option.perspectiveViews;
+      }
+      const extras = artifact.additionalBeforeImageUrls || [];
+      if (extras.length === 0) {
+        return [
+          {
+            angleIndex: 0,
+            label: 'Angle 1 (Primary)',
+            beforeImageUrl: option.beforeImageUrl,
+            afterImageUrl: option.afterImageUrl,
+            imageError: option.imageError,
+          },
+        ];
+      }
+      return [
+        {
+          angleIndex: 0,
+          label: 'Angle 1 (Primary)',
+          beforeImageUrl: option.beforeImageUrl,
+          afterImageUrl: option.afterImageUrl,
+          imageError: option.imageError,
+        },
+        ...extras.map((url, idx) => ({
+          angleIndex: idx + 1,
+          label: `Angle ${idx + 2}`,
+          beforeImageUrl: url,
+        })),
+      ];
+    },
+    [artifact.additionalBeforeImageUrls]
+  );
+
+  const handleRenderPerspective = async (
+    option: LandscapeOptionItem,
+    angleIndex: number
+  ) => {
+    const angleKey = `${option.id}:${angleIndex}`;
+    if (renderingAngleKey) return;
+    const currentViews = getOptionPerspectives(option);
+    const targetView = currentViews.find((v) => v.angleIndex === angleIndex);
+    if (!targetView) return;
+
+    setRenderingAngleKey(angleKey);
+    try {
+      const targetParsed = parseDataUrl(targetView.beforeImageUrl);
+      const refParsed =
+        angleIndex > 0 && option.afterImageUrl
+          ? parseDataUrl(option.afterImageUrl)
+          : null;
+
+      const res = await fetch('/api/render-option', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: targetParsed.base64,
+          mimeType: targetParsed.mimeType,
+          editInstructions: option.visualEditPrompt,
+          styleLabel: option.styleLabel,
+          referenceAfterBase64: refParsed?.base64,
+          referenceAfterMimeType: refParsed?.mimeType,
+          angleLabel: targetView.label,
+        }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        afterImageUrl?: string;
+        error?: string;
+      };
+
+      const nextViews = currentViews.map((v) => {
+        if (v.angleIndex !== angleIndex) return v;
+        if (!res.ok || !payload.afterImageUrl) {
+          return {
+            ...v,
+            imageError:
+              payload.error || `Could not render ${targetView.label}.`,
+          };
+        }
+        return {
+          ...v,
+          afterImageUrl: payload.afterImageUrl,
+          imageError: undefined,
+        };
+      });
+
+      const updated = options.map((o) =>
+        o.id !== option.id
+          ? o
+          : {
+              ...o,
+              ...(angleIndex === 0 && payload.afterImageUrl
+                ? { afterImageUrl: payload.afterImageUrl, imageError: undefined }
+                : {}),
+              perspectiveViews: nextViews,
+            }
+      );
+
+      setOptions(updated);
+      onOptionsUpdated?.(artifact.id, updated);
+    } catch {
+      const nextViews = currentViews.map((v) =>
+        v.angleIndex !== angleIndex
+          ? v
+          : {
+              ...v,
+              imageError: 'Network error rendering this camera angle.',
+            }
+      );
+      const updated = options.map((o) =>
+        o.id === option.id ? { ...o, perspectiveViews: nextViews } : o
+      );
+      setOptions(updated);
+    } finally {
+      setRenderingAngleKey(null);
     }
   };
 
@@ -801,15 +924,25 @@ export function LandscapeOptionsGallery({
 
   const focusedTotals = focusedOption ? computeOptionTotals(focusedOption) : null;
 
+  const focusedPerspectives: LandscapePerspectiveView[] = focusedOption
+    ? getOptionPerspectives(focusedOption)
+    : [];
+  const activePerspective: LandscapePerspectiveView | null =
+    focusedPerspectives.find((v) => v.angleIndex === activeAngleIndex) ||
+    focusedPerspectives[0] ||
+    null;
+
   const focusedBeforeAfter: BeforeAfterArtifact | null =
-    focusedOption && focusedOption.afterImageUrl
+    focusedOption && activePerspective?.afterImageUrl
       ? {
-          id: `ba-${focusedOption.id}`,
+          id: `ba-${focusedOption.id}-a${activePerspective.angleIndex}`,
           type: 'before_after',
-          title: `Layout ${formatOptionNum(focusedOption.optionNumber)} — ${focusedOption.title}`,
+          title: `Layout ${formatOptionNum(focusedOption.optionNumber)} — ${focusedOption.title}${
+            focusedPerspectives.length > 1 ? ` (${activePerspective.label})` : ''
+          }`,
           summary: focusedOption.summary,
-          beforeImageUrl: focusedOption.beforeImageUrl,
-          afterImageUrl: focusedOption.afterImageUrl,
+          beforeImageUrl: activePerspective.beforeImageUrl,
+          afterImageUrl: activePerspective.afterImageUrl,
           editInstructions: focusedOption.visualEditPrompt,
           preservedElements: [
             'Original structure & railing',
@@ -1218,12 +1351,20 @@ export function LandscapeOptionsGallery({
                       )}
                     </div>
 
-                    {focusedOption.afterImageUrl && (
+                    {activePerspective?.afterImageUrl && (
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() => handleDownloadEnlarged(focusedOption)}
+                        onClick={() => {
+                          if (!activePerspective.afterImageUrl) return;
+                          const link = document.createElement('a');
+                          link.href = activePerspective.afterImageUrl;
+                          link.download = `ai-scape-layout-${formatOptionNum(
+                            focusedOption.optionNumber
+                          )}-angle-${activePerspective.angleIndex + 1}.png`;
+                          link.click();
+                        }}
                         className="whitespace-nowrap shrink-0"
                       >
                         <Download className="h-3.5 w-3.5" />
@@ -1231,6 +1372,55 @@ export function LandscapeOptionsGallery({
                       </Button>
                     )}
                   </div>
+
+                  {/* Multi-Angle Perspective Switcher (shown when user provided 2+ photos) */}
+                  {focusedPerspectives.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E6E0D5] bg-[#FAF8F4] px-3 py-2">
+                      <span className="text-[11px] font-semibold text-[#5A635B] mr-1">
+                        Perspectives:
+                      </span>
+                      {focusedPerspectives.map((view) => {
+                        const isActive =
+                          activePerspective?.angleIndex === view.angleIndex;
+                        const isRenderingThis =
+                          renderingAngleKey ===
+                          `${focusedOption.id}:${view.angleIndex}`;
+                        return (
+                          <button
+                            key={view.angleIndex}
+                            type="button"
+                            onClick={() => {
+                              setActiveAngleIndex(view.angleIndex);
+                              if (!view.afterImageUrl) {
+                                setPictureMode('after');
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                              isActive
+                                ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
+                                : 'border-[#D9D2C5] bg-white text-[#2F3730] hover:border-[#1B3B2B]/50'
+                            }`}
+                          >
+                            <img
+                              src={view.afterImageUrl || view.beforeImageUrl}
+                              alt={view.label}
+                              className="h-5 w-7 rounded object-cover shrink-0 border border-black/10"
+                            />
+                            <span className="whitespace-nowrap">{view.label}</span>
+                            {isRenderingThis ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : view.afterImageUrl ? (
+                              <Check
+                                className={`h-3 w-3 ${
+                                  isActive ? 'text-[#A7E3B9]' : 'text-[#2D6A4F]'
+                                }`}
+                              />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {/* Enlarged Image Showcase */}
                   {pictureMode === 'slider' && focusedBeforeAfter ? (
@@ -1240,19 +1430,71 @@ export function LandscapeOptionsGallery({
                     />
                   ) : (
                     <div className="relative aspect-[16/10] w-full overflow-hidden rounded-2xl border border-[#E4DFD4] bg-[#191D19]">
-                      {focusedOption.afterImageUrl ? (
+                      {activePerspective?.afterImageUrl ? (
                         <>
                           <img
-                            src={focusedOption.afterImageUrl}
-                            alt={`Enlarged view of ${focusedOption.title}`}
+                            src={activePerspective.afterImageUrl}
+                            alt={`Enlarged view of ${focusedOption.title} — ${activePerspective.label}`}
                             referrerPolicy="no-referrer"
                             className="h-full w-full object-cover"
                           />
                           <span className="absolute left-3 top-3 rounded-md bg-[#1B3B2B]/85 px-2.5 py-1 text-xs font-medium text-white backdrop-blur-xs">
                             Layout {formatOptionNum(focusedOption.optionNumber)}{' '}
                             · {focusedOption.styleLabel}
+                            {focusedPerspectives.length > 1
+                              ? ` · ${activePerspective.label}`
+                              : ''}
                           </span>
                         </>
+                      ) : activePerspective && activePerspective.angleIndex > 0 ? (
+                        <div className="relative h-full w-full">
+                          <img
+                            src={activePerspective.beforeImageUrl}
+                            alt={`${focusedOption.title} — ${activePerspective.label}`}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover opacity-55"
+                          />
+                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#181C18]/50 p-6 text-center text-white">
+                            {activePerspective.imageError ? (
+                              <AlertCircle className="h-6 w-6 text-[#F6C8B6]" />
+                            ) : (
+                              <ImageIcon className="h-6 w-6 text-[#D8E8DD]" />
+                            )}
+                            <p className="max-w-md text-xs leading-relaxed">
+                              {activePerspective.imageError ||
+                                `Preview how Layout ${formatOptionNum(
+                                  focusedOption.optionNumber
+                                )} looks from ${activePerspective.label}, matching the plants, pots, and finishes from Angle 1.`}
+                            </p>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="subtle"
+                              disabled={
+                                renderingAngleKey ===
+                                  `${focusedOption.id}:${activePerspective.angleIndex}` ||
+                                Boolean(renderingAngleKey)
+                              }
+                              onClick={() =>
+                                void handleRenderPerspective(
+                                  focusedOption,
+                                  activePerspective.angleIndex
+                                )
+                              }
+                            >
+                              {renderingAngleKey ===
+                              `${focusedOption.id}:${activePerspective.angleIndex}` ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCw className="h-3.5 w-3.5" />
+                              )}
+                              {renderingAngleKey ===
+                              `${focusedOption.id}:${activePerspective.angleIndex}`
+                                ? `Rendering ${activePerspective.label}...`
+                                : `Render ${activePerspective.label} with This Design`}
+                            </Button>
+                          </div>
+                        </div>
                       ) : (
                         <div className="relative h-full w-full">
                           <img

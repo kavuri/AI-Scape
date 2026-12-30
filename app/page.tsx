@@ -55,7 +55,6 @@ import {
   EnvironmentConditionsStrip,
   type AutoFilledEnvField,
 } from '@/components/EnvironmentPlantMatcher';
-import { SpaceMeasureModal } from '@/components/SpaceMeasureModal';
 import {
   formatSpaceDimensionsCompact,
   sanitizeSpaceDimensions,
@@ -235,6 +234,7 @@ export default function AiScapePage() {
 
   // Active site context
   const [activeImageDataUrl, setActiveImageDataUrl] = useState<string | null>(null);
+  const [extraSpacePhotos, setExtraSpacePhotos] = useState<string[]>([]);
   const [pendingUploadDataUrl, setPendingUploadDataUrl] = useState<string | null>(null);
   const [selectedSampleId, setSelectedSampleId] = useState<string | null>(null);
   const [activeImageSource, setActiveImageSource] = useState<
@@ -252,7 +252,6 @@ export default function AiScapePage() {
     DEFAULT_ENVIRONMENT_CONDITIONS
   );
   const [spaceDimensions, setSpaceDimensions] = useState<SpaceDimensions | null>(null);
-  const [measureModalOpen, setMeasureModalOpen] = useState(false);
   const [weatherSnapshot, setWeatherSnapshot] =
     useState<WeatherEnvironmentSnapshot | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
@@ -1082,66 +1081,105 @@ export default function AiScapePage() {
     };
   }, []);
 
-  const handleFileSelection = useCallback(
-    async (file: File) => {
-      if (!file.type.startsWith('image/')) return;
-      const dataUrl = await fileToDataUrl(file);
+  const handleFilesSelection = useCallback(
+    async (fileList: File[]) => {
+      const imageFiles = fileList.filter((f) => f.type.startsWith('image/'));
+      if (imageFiles.length === 0) return;
+
+      const dataUrls: string[] = [];
+      for (const file of imageFiles.slice(0, 4)) {
+        dataUrls.push(await fileToDataUrl(file));
+      }
+
       setSelectedSampleId(null);
       setActiveImageSource('upload');
-      setActiveImageDataUrl(dataUrl);
-      setPendingUploadDataUrl(dataUrl);
+
+      if (!activeImageDataUrl) {
+        const [primary, ...rest] = dataUrls;
+        setActiveImageDataUrl(primary);
+        setPendingUploadDataUrl(primary);
+        if (rest.length > 0) {
+          setExtraSpacePhotos((prev) => [...prev, ...rest].slice(0, 3));
+        }
+      } else {
+        setExtraSpacePhotos((prev) => [...prev, ...dataUrls].slice(0, 3));
+      }
 
       const currentVisitorId = visitorIdRef.current;
       if (currentVisitorId) {
-        void saveUploadedPhotoToDb(currentVisitorId, {
-          source: 'upload',
-          fileName: file.name || 'uploaded-space.jpg',
-          mimeType: file.type || 'image/jpeg',
-          city: activeCity,
-          lightCondition: activeLightCondition,
-          imageDataUrl: dataUrl,
-        })
-          .then((savedPhoto) => {
-            if (savedPhoto) {
-              activeUploadedPhotoIdRef.current = savedPhoto.id;
-              setUploadedPhotos((prev) => [savedPhoto, ...prev].slice(0, 16));
-            }
+        dataUrls.forEach((dataUrl, i) => {
+          const f = imageFiles[i];
+          void saveUploadedPhotoToDb(currentVisitorId, {
+            source: 'upload',
+            fileName: f?.name || `uploaded-space-${i + 1}.jpg`,
+            mimeType: f?.type || 'image/jpeg',
+            city: activeCity,
+            lightCondition: activeLightCondition,
+            imageDataUrl: dataUrl,
           })
-          .catch(() => {});
+            .then((savedPhoto) => {
+              if (savedPhoto) {
+                if (i === 0 && !activeImageDataUrl) {
+                  activeUploadedPhotoIdRef.current = savedPhoto.id;
+                }
+                setUploadedPhotos((prev) => [savedPhoto, ...prev].slice(0, 16));
+              }
+            })
+            .catch(() => {});
+        });
       }
     },
-    [activeCity, activeLightCondition]
+    [activeCity, activeImageDataUrl, activeLightCondition]
   );
 
-  const handleCameraCapture = useCallback(
-    (dataUrl: string) => {
+  const handleCameraCaptureMultiple = useCallback(
+    (dataUrls: string[]) => {
       setCameraOpen(false);
+      if (dataUrls.length === 0) return;
       setSelectedSampleId(null);
       setActiveImageSource('camera');
-      setActiveImageDataUrl(dataUrl);
-      setPendingUploadDataUrl(dataUrl);
+
+      if (!activeImageDataUrl) {
+        const [primary, ...rest] = dataUrls;
+        setActiveImageDataUrl(primary);
+        setPendingUploadDataUrl(primary);
+        if (rest.length > 0) {
+          setExtraSpacePhotos((prev) => [...prev, ...rest].slice(0, 3));
+        }
+      } else {
+        setExtraSpacePhotos((prev) => [...prev, ...dataUrls].slice(0, 3));
+      }
 
       const currentVisitorId = visitorIdRef.current;
       if (currentVisitorId) {
         const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-        void saveUploadedPhotoToDb(currentVisitorId, {
-          source: 'upload',
-          fileName: `camera-space-${stamp}.jpg`,
-          mimeType: 'image/jpeg',
-          city: activeCity,
-          lightCondition: activeLightCondition,
-          imageDataUrl: dataUrl,
-        })
-          .then((savedPhoto) => {
-            if (savedPhoto) {
-              activeUploadedPhotoIdRef.current = savedPhoto.id;
-              setUploadedPhotos((prev) => [savedPhoto, ...prev].slice(0, 16));
-            }
+        dataUrls.forEach((dataUrl, i) => {
+          void saveUploadedPhotoToDb(currentVisitorId, {
+            source: 'upload',
+            fileName: `camera-space-${stamp}-${i + 1}.jpg`,
+            mimeType: 'image/jpeg',
+            city: activeCity,
+            lightCondition: activeLightCondition,
+            imageDataUrl: dataUrl,
           })
-          .catch(() => {});
+            .then((savedPhoto) => {
+              if (savedPhoto) {
+                if (i === 0 && !activeImageDataUrl) {
+                  activeUploadedPhotoIdRef.current = savedPhoto.id;
+                }
+                setUploadedPhotos((prev) => [savedPhoto, ...prev].slice(0, 16));
+              }
+            })
+            .catch(() => {});
+        });
       }
     },
-    [activeCity, activeLightCondition]
+    [activeCity, activeImageDataUrl, activeLightCondition]
+  );
+
+  const handleCameraCapture = useCallback(
+    (dataUrl: string) => handleCameraCaptureMultiple([dataUrl]),
+    [handleCameraCaptureMultiple]
   );
 
   const handleLoadSample = useCallback(
@@ -1303,6 +1341,15 @@ export default function AiScapePage() {
 
       try {
         const parsedImage = imageForTurn ? parseDataUrl(imageForTurn) : null;
+        const additionalImagesPayload = extraSpacePhotos
+          .slice(0, 3)
+          .map((dataUrl) => {
+            const p = parseDataUrl(dataUrl);
+            return p ? { base64: p.base64, mimeType: p.mimeType, dataUrl } : null;
+          })
+          .filter(
+            (x): x is { base64: string; mimeType: string; dataUrl: string } => x !== null
+          );
 
         const res = await fetch('/api/chat', {
           method: 'POST',
@@ -1313,6 +1360,8 @@ export default function AiScapePage() {
             activeImageBase64: parsedImage?.base64,
             activeImageMimeType: parsedImage?.mimeType,
             activeImageDataUrl: imageForTurn || undefined,
+            additionalImages:
+              additionalImagesPayload.length > 0 ? additionalImagesPayload : undefined,
             activeCity,
             activeLightCondition,
             environmentConditions,
@@ -1462,6 +1511,7 @@ export default function AiScapePage() {
       inputValue,
       pendingUploadDataUrl,
       activeImageDataUrl,
+      extraSpacePhotos,
       isSending,
       messages,
       activeCity,
@@ -1850,6 +1900,7 @@ export default function AiScapePage() {
       restoredArtifacts.push(snapshot.beforeAfter);
       setInspectedBeforeAfter(snapshot.beforeAfter);
       setActiveImageDataUrl(snapshot.beforeAfter.beforeImageUrl);
+      setExtraSpacePhotos([]);
     }
     if (snapshot.designPlan) {
       restoredArtifacts.push(snapshot.designPlan);
@@ -1878,6 +1929,7 @@ export default function AiScapePage() {
       if (record.beforeImagePreview) {
         setActiveImageDataUrl(record.beforeImagePreview);
         setPendingUploadDataUrl(record.beforeImagePreview);
+        setExtraSpacePhotos([]);
       }
 
       const matchingViews = generatedViews
@@ -1969,6 +2021,7 @@ export default function AiScapePage() {
       );
       setActiveImageDataUrl(photo.imagePreview);
       setPendingUploadDataUrl(photo.imagePreview);
+      setExtraSpacePhotos([]);
       if (photo.city) setActiveCity(photo.city);
       if (photo.lightCondition) setActiveLightCondition(photo.lightCondition);
       setInspectorTab('studio');
@@ -2268,10 +2321,11 @@ export default function AiScapePage() {
         ref={fileInputRef}
         type="file"
         accept="image/*"
+        multiple
         className="hidden"
         onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) void handleFileSelection(file);
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          if (files.length > 0) void handleFilesSelection(files);
           e.target.value = '';
         }}
       />
@@ -2691,6 +2745,7 @@ export default function AiScapePage() {
                             variant="subtle"
                             onClick={() => {
                               setActiveImageDataUrl(null);
+                              setExtraSpacePhotos([]);
                               setPendingUploadDataUrl(null);
                               setSelectedSampleId(null);
                               setActiveImageSource(null);
@@ -2702,6 +2757,91 @@ export default function AiScapePage() {
                             Clear
                           </Button>
                         </div>
+                        <span className="absolute bottom-2 left-2 rounded-md bg-black/65 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs">
+                          Angle 1 (Primary)
+                          {extraSpacePhotos.length > 0
+                            ? ` · ${extraSpacePhotos.length + 1} photos combined`
+                            : ''}
+                        </span>
+                      </div>
+
+                      {/* Multi-Angle Photo Strip (up to 4 perspectives of the same space) */}
+                      <div className="flex items-center gap-2 overflow-x-auto border-t border-[#ECE7DD] bg-white px-4 py-2.5">
+                        <div className="relative h-12 w-16 shrink-0 overflow-hidden rounded-lg border-2 border-[#1B3B2B]">
+                          <img
+                            src={activeImageDataUrl}
+                            alt="Angle 1 (Primary)"
+                            className="h-full w-full object-cover"
+                          />
+                          <span className="absolute bottom-0 inset-x-0 bg-[#1B3B2B]/85 text-center text-[9px] font-semibold text-white">
+                            Primary
+                          </span>
+                        </div>
+
+                        {extraSpacePhotos.map((url, idx) => (
+                          <div
+                            key={`extra-${idx}`}
+                            className="group relative h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-[#D8D1C4]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const previousPrimary = activeImageDataUrl;
+                                setActiveImageDataUrl(url);
+                                setPendingUploadDataUrl(url);
+                                setExtraSpacePhotos((prev) => {
+                                  const next = [...prev];
+                                  next[idx] = previousPrimary;
+                                  return next;
+                                });
+                              }}
+                              title="Make primary angle"
+                              className="h-full w-full cursor-pointer"
+                            >
+                              <img
+                                src={url}
+                                alt={`Angle ${idx + 2}`}
+                                className="h-full w-full object-cover"
+                              />
+                              <span className="absolute bottom-0 inset-x-0 bg-black/65 text-center text-[9px] font-medium text-white">
+                                Angle {idx + 2}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Remove angle ${idx + 2}`}
+                              onClick={() =>
+                                setExtraSpacePhotos((prev) =>
+                                  prev.filter((_, i) => i !== idx)
+                                )
+                              }
+                              className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-white hover:bg-[#B9382C] cursor-pointer"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        ))}
+
+                        {extraSpacePhotos.length < 3 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setCameraOpen(true)}
+                              className="flex h-12 shrink-0 items-center gap-1 rounded-lg border border-dashed border-[#8FA496] bg-[#F3F7F4] px-2.5 text-[11px] font-medium text-[#1B3B2B] hover:border-[#1B3B2B] cursor-pointer whitespace-nowrap"
+                            >
+                              <Camera className="h-3.5 w-3.5" />
+                              + Angle
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => fileInputRef.current?.click()}
+                              className="flex h-12 shrink-0 items-center gap-1 rounded-lg border border-dashed border-[#CFC9BC] bg-[#FAF8F4] px-2.5 text-[11px] font-medium text-[#434B44] hover:border-[#1B3B2B] cursor-pointer whitespace-nowrap"
+                            >
+                              <ImagePlus className="h-3.5 w-3.5" />
+                              + Upload
+                            </button>
+                          </>
+                        )}
                       </div>
 
                       <div className="space-y-3 border-t border-[#ECE7DD] bg-[#FAF8F4] px-5 py-4">
@@ -2833,8 +2973,10 @@ export default function AiScapePage() {
                       onDrop={async (e) => {
                         e.preventDefault();
                         setCenterDragOver(false);
-                        const file = e.dataTransfer.files?.[0];
-                        if (file) await handleFileSelection(file);
+                        const files = e.dataTransfer.files
+                          ? Array.from(e.dataTransfer.files)
+                          : [];
+                        if (files.length > 0) await handleFilesSelection(files);
                       }}
                       className={`flex min-h-[320px] sm:min-h-[370px] flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${
                         centerDragOver
@@ -3178,8 +3320,8 @@ export default function AiScapePage() {
                 </div>
               )}
 
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                {/* Primary Hero Voice Control (Press & Hold) */}
+              <div className="flex items-center gap-2">
+                {/* Compact Voice Icon Control (Press & Hold) */}
                 <button
                   type="button"
                   disabled={isSending || dictationState === 'transcribing'}
@@ -3201,14 +3343,20 @@ export default function AiScapePage() {
                     }
                   }}
                   onContextMenu={(e) => e.preventDefault()}
-                  className={`inline-flex h-12 shrink-0 items-center justify-center gap-2.5 rounded-xl px-5 text-sm font-semibold shadow-sm select-none touch-none transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap ${
+                  className={`inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl shadow-sm select-none touch-none transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                     dictationState === 'recording'
-                      ? 'bg-[#B9382C] text-white scale-[1.02] ring-4 ring-[#C25E3A]/30'
+                      ? 'bg-[#B9382C] text-white scale-105 ring-4 ring-[#C25E3A]/30'
                       : dictationState === 'transcribing'
                         ? 'bg-[#1B3B2B] text-white'
                         : 'bg-[#C25E3A] text-white hover:bg-[#AE5130]'
                   }`}
-                  title="Press and hold to speak in English or any local language"
+                  title={
+                    dictationState === 'recording'
+                      ? 'Listening… Release to transcribe'
+                      : dictationState === 'transcribing'
+                        ? 'Transcribing speech…'
+                        : 'Hold to speak in any local language'
+                  }
                   aria-label="Hold to speak your landscaping request in any local language"
                 >
                   {dictationState === 'transcribing' ? (
@@ -3218,53 +3366,48 @@ export default function AiScapePage() {
                       className={`h-5 w-5 ${dictationState === 'recording' ? 'animate-pulse' : ''}`}
                     />
                   )}
-                  <span>
-                    {dictationState === 'recording'
-                      ? 'Listening… Release'
-                      : dictationState === 'transcribing'
-                        ? 'Transcribing…'
-                        : 'Hold to Speak'}
-                  </span>
                 </button>
 
-                {/* Secondary Text Box & Send */}
-                <div className="flex flex-1 items-center gap-2">
-                  <Textarea
-                    ref={textareaRef}
-                    rows={1}
-                    value={inputValue}
-                    onChange={(e) => setInputValue(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        void sendMessage();
-                      }
-                    }}
-                    placeholder={
-                      activeImageDataUrl
-                        ? 'Spoken words appear here — or type e.g. thick tropical look, hanging pots...'
-                        : 'Hold mic to speak in any language, or type your ideas here...'
+                {/* Text Box & Send */}
+                <Textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={inputValue}
+                  onChange={(e) => setInputValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void sendMessage();
                     }
-                    className="min-h-[44px] max-h-32 flex-1 bg-white/90 text-base sm:text-sm"
-                  />
+                  }}
+                  placeholder={
+                    dictationState === 'recording'
+                      ? 'Listening… release mic to finish'
+                      : dictationState === 'transcribing'
+                        ? 'Transcribing your voice...'
+                        : activeImageDataUrl
+                          ? 'Describe style, plants, budget — or hold mic...'
+                          : 'Hold mic to speak or type your ideas...'
+                  }
+                  className="min-h-[44px] max-h-32 flex-1 bg-white/90 text-base sm:text-sm"
+                />
 
-                  <Button
-                    type="submit"
-                    size="icon"
-                    variant="primary"
-                    disabled={
-                      isSending || (!inputValue.trim() && !pendingUploadDataUrl)
-                    }
-                    className="h-[44px] w-[44px] shrink-0 rounded-xl"
-                    aria-label="Send design prompt"
-                  >
-                    {isSending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <ArrowUp className="h-4 w-4" />
-                    )}
-                  </Button>
-                </div>
+                <Button
+                  type="submit"
+                  size="icon"
+                  variant="primary"
+                  disabled={
+                    isSending || (!inputValue.trim() && !pendingUploadDataUrl)
+                  }
+                  className="h-[44px] w-[44px] shrink-0 rounded-xl"
+                  aria-label="Send design prompt"
+                >
+                  {isSending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ArrowUp className="h-4 w-4" />
+                  )}
+                </Button>
               </div>
 
               <div className="hidden sm:flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B746C]">
@@ -3276,7 +3419,7 @@ export default function AiScapePage() {
                   className="text-[11px]"
                 />
                 <span>
-                  Press &amp; hold <strong className="text-[#C25E3A]">Hold to Speak</strong> in any local language, then tap send
+                  Press &amp; hold the <strong className="text-[#C25E3A]">mic icon</strong> to speak in any language
                 </span>
               </div>
             </form>
@@ -3302,6 +3445,7 @@ export default function AiScapePage() {
             activeLightCondition={activeLightCondition}
             environmentConditions={environmentConditions}
             spaceDimensions={spaceDimensions}
+            additionalImageUrls={extraSpacePhotos}
             locatingGps={locatingGps}
             inspectedBeforeAfter={inspectedBeforeAfter}
             latestDesignPlan={latestDesignPlan}
@@ -3325,10 +3469,10 @@ export default function AiScapePage() {
             onLightChange={handleLightConditionChange}
             onEnvironmentChange={handleUpdateEnvironmentConditions}
             onSpaceDimensionsChange={handleUpdateSpaceDimensions}
-            onOpenMeasureModal={() => setMeasureModalOpen(true)}
             onDetectGps={handleDetectGps}
             onClearImage={() => {
               setActiveImageDataUrl(null);
+              setExtraSpacePhotos([]);
               setPendingUploadDataUrl(null);
               setSelectedSampleId(null);
               setActiveImageSource(null);
@@ -3387,6 +3531,7 @@ export default function AiScapePage() {
               activeLightCondition={activeLightCondition}
               environmentConditions={environmentConditions}
               spaceDimensions={spaceDimensions}
+              additionalImageUrls={extraSpacePhotos}
               locatingGps={locatingGps}
               onClose={() => setMobileInspectorOpen(false)}
               inspectedBeforeAfter={inspectedBeforeAfter}
@@ -3408,10 +3553,10 @@ export default function AiScapePage() {
               onLightChange={handleLightConditionChange}
               onEnvironmentChange={handleUpdateEnvironmentConditions}
               onSpaceDimensionsChange={handleUpdateSpaceDimensions}
-              onOpenMeasureModal={() => setMeasureModalOpen(true)}
               onDetectGps={handleDetectGps}
               onClearImage={() => {
                 setActiveImageDataUrl(null);
+                setExtraSpacePhotos([]);
                 setPendingUploadDataUrl(null);
                 setSelectedSampleId(null);
                 setActiveImageSource(null);
@@ -3552,22 +3697,16 @@ export default function AiScapePage() {
         />
       )}
 
-      {/* In-App Live Camera Capture Modal */}
+      {/* In-App Full-Screen Live Camera Capture Modal (Multi-Angle) */}
       {cameraOpen && (
         <CameraCaptureModal
           onCapture={handleCameraCapture}
+          onCaptureMultiple={handleCameraCaptureMultiple}
+          existingPhotoCount={(activeImageDataUrl ? 1 : 0) + extraSpacePhotos.length}
+          maxTotalPhotos={4}
           onClose={() => setCameraOpen(false)}
         />
       )}
-
-      {/* Space Measurement Camera / AR / Manual Modal */}
-      <SpaceMeasureModal
-        open={measureModalOpen}
-        initialDimensions={spaceDimensions}
-        activeImageDataUrl={activeImageDataUrl}
-        onClose={() => setMeasureModalOpen(false)}
-        onSave={handleUpdateSpaceDimensions}
-      />
 
       {/* Phone Number + OTP Login Modal */}
       {loginModalOpen && (

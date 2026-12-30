@@ -28,6 +28,11 @@ interface ChatRequestBody {
   activeImageBase64?: string;
   activeImageMimeType?: string;
   activeImageDataUrl?: string;
+  additionalImages?: Array<{
+    base64: string;
+    mimeType: string;
+    dataUrl: string;
+  }>;
   activeCity?: string;
   activeLightCondition?: string;
   environmentConditions?: EnvironmentConditions;
@@ -157,11 +162,25 @@ export async function POST(req: Request) {
       { text: string } | { inlineData: { mimeType: string; data: string } }
     > = [];
 
+    const extraImages = Array.isArray(body.additionalImages)
+      ? body.additionalImages
+          .filter((img) => img && typeof img.base64 === 'string' && typeof img.dataUrl === 'string')
+          .slice(0, 3)
+      : [];
+
     if (body.activeImageBase64) {
       currentParts.push({
         inlineData: {
           mimeType: body.activeImageMimeType || 'image/jpeg',
           data: body.activeImageBase64,
+        },
+      });
+    }
+    for (const extra of extraImages) {
+      currentParts.push({
+        inlineData: {
+          mimeType: extra.mimeType || 'image/jpeg',
+          data: extra.base64,
         },
       });
     }
@@ -316,6 +335,7 @@ export async function POST(req: Request) {
             imageBase64: body.activeImageBase64,
             mimeType: body.activeImageMimeType || 'image/jpeg',
             beforeImageUrl: body.activeImageDataUrl,
+            additionalImages: extraImages,
             stylePreference,
             lightCondition,
             environmentConditions: body.environmentConditions,
@@ -452,6 +472,7 @@ export async function POST(req: Request) {
             city,
             imageBase64: body.activeImageBase64,
             mimeType: body.activeImageMimeType,
+            additionalImages: extraImages,
           });
           artifacts.push(plan);
           toolTraces.push({
