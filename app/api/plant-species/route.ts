@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   findCandidatePlantSpeciesWithMeta,
+  getPlantSpeciesByIdsOrNames,
   getPlantSpeciesStats,
 } from '@/src/db/plantSpeciesService.ts';
 
@@ -10,6 +11,21 @@ export const dynamic = 'force-dynamic';
 export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
+    const speciesIdsParam = url.searchParams.get('speciesIds');
+    const plantNamesParam = url.searchParams.get('plantNames');
+
+    if (speciesIdsParam !== null || plantNamesParam !== null) {
+      const speciesIds = speciesIdsParam
+        ? speciesIdsParam.split(',').map((s) => s.trim()).slice(0, 50)
+        : [];
+      const plantNames = plantNamesParam
+        ? plantNamesParam.split('|').map((s) => s.trim()).slice(0, 50)
+        : [];
+
+      const resolved = await getPlantSpeciesByIdsOrNames({ speciesIds, plantNames });
+      return NextResponse.json({ resolved });
+    }
+
     const search = url.searchParams.get('search') || undefined;
     const lightCondition = url.searchParams.get('light') || undefined;
     const petSafeParam = url.searchParams.get('petSafe');

@@ -21,9 +21,12 @@ export interface PlantRecommendation {
   potSuggestion: string;
   whyItFits: string;
   avgVendorPrice?: number | null;
+  minVendorPrice?: number | null;
+  ownerPrice?: number | null;
+  effectivePrice?: number | null;
   vendorListingCount?: number;
   pricedListingCount?: number;
-  priceSource?: 'vendor_average' | 'estimated';
+  priceSource?: 'owner_override' | 'vendor_min' | 'vendor_average' | 'estimated';
 }
 
 export interface CostLineItem {
@@ -36,7 +39,7 @@ export interface CostLineItem {
   notes?: string;
   excluded?: boolean;
   speciesId?: string;
-  priceSource?: 'vendor_average' | 'estimated';
+  priceSource?: 'owner_override' | 'vendor_min' | 'vendor_average' | 'estimated';
 }
 
 export interface EnvironmentConditions {
@@ -142,9 +145,12 @@ export interface LandscapeOptionItem {
     unitPrice?: number;
     totalPrice?: number;
     avgVendorPrice?: number | null;
+    minVendorPrice?: number | null;
+    ownerPrice?: number | null;
+    effectivePrice?: number | null;
     vendorListingCount?: number;
     pricedListingCount?: number;
-    priceSource?: 'vendor_average' | 'estimated';
+    priceSource?: 'owner_override' | 'vendor_min' | 'vendor_average' | 'estimated';
     recommendedSupplyTags?: string[];
     watering?: string;
     fertilizer?: string;
@@ -778,6 +784,40 @@ export interface GardenerWorkspaceResponse {
     estimatedTotalPayout: number;
   };
 }
+
+export interface PlantPricingRow {
+  speciesId: string;
+  commonName: string;
+  botanicalName: string | null;
+  difficulty: string | null;
+  waterFrequency: string | null;
+  petSafe: boolean | null;
+  balconySuitable: boolean | null;
+  vendorListingCount: number;
+  pricedListingCount: number;
+  liveMinVendorPrice: number | null;
+  liveMaxVendorPrice: number | null;
+  minVendorPrice: number | null;
+  ownerPrice: number | null;
+  effectivePrice: number | null;
+  priceSource: 'owner_override' | 'vendor_min' | 'none';
+  currency: string;
+  notes: string | null;
+  updatedBy: string | null;
+  syncedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface PlantPricingListResponse {
+  rows: PlantPricingRow[];
+  summary: {
+    total: number;
+    overridden: number;
+    vendorMin: number;
+    unpriced: number;
+  };
+}
+
 
 export interface ProcurementLineItem {
   item: string;

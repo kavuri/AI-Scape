@@ -210,10 +210,6 @@ export function DesignCareMaterialsPanel({
                         {roleLabel}
                       </span>
                     </div>
-                    <span className="font-mono-tabular text-sm font-semibold text-[#1B3B2B] shrink-0">
-                      {mat.currencySymbol}
-                      {mat.unitPrice.toLocaleString()}
-                    </span>
                   </div>
 
                   <div>

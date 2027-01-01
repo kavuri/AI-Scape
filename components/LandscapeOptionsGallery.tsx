@@ -235,6 +235,275 @@ export function LandscapeOptionsGallery({
     ? options.find((o) => o.id === focusedId) || null
     : null;
 
+  const [dbPlantSyncStatus, setDbPlantSyncStatus] = useState<
+    Record<string, 'loading' | 'synced' | 'error'>
+  >({});
+
+  // Fetch canonical database plants & live plant_pricing (owner override ?? min vendor price)
+  // whenever the user selects a design so plants and Itemized Cost reflect the real DB.
+  useEffect(() => {
+    if (!focusedId) return;
+    const currentOpt = options.find((o) => o.id === focusedId);
+    if (!currentOpt || currentOpt.plants.length === 0) return;
+
+    let cancelled = false;
+    const controller = new AbortController();
+
+    async function syncDesignPlantsFromDb(target: LandscapeOptionItem) {
+      setDbPlantSyncStatus((prev) => ({ ...prev, [target.id]: 'loading' }));
+      try {
+        const speciesIds = target.plants.map((p) => p.speciesId || '').join(',');
+        const plantNames = target.plants.map((p) => p.name || '').join('|');
+        const params = new URLSearchParams();
+        params.set('speciesIds', speciesIds);
+        params.set('plantNames', plantNames);
+
+        const res = await fetch(`/api/plant-species?${params.toString()}`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (!res.ok) throw new Error('Unable to fetch database plants.');
+
+        const payload = (await res.json()) as {
+          resolved?: Array<{
+            requestedSpeciesId: string | null;
+            requestedName: string | null;
+            species: MatchedSpeciesCard & {
+              careGuide: {
+                botanicalName?: string;
+                plantType?: string;
+                sunlight?: string;
+                watering?: string;
+                soilMix?: string;
+                fertilizer?: string;
+                pruningAndCare?: string;
+                indianClimateNotes?: string;
+              } | null;
+            };
+          }>;
+        };
+
+        if (cancelled) return;
+        const resolvedList = Array.isArray(payload.resolved) ? payload.resolved : [];
+        if (resolvedList.length === 0) {
+          setDbPlantSyncStatus((prev) => ({ ...prev, [target.id]: 'synced' }));
+          return;
+        }
+
+        const resolveMatch = (
+          plant: LandscapeOptionItem['plants'][number],
+          index: number
+        ) => {
+          const direct = resolvedList[index];
+          if (
+            direct &&
+            ((plant.speciesId && direct.requestedSpeciesId === plant.speciesId) ||
+              direct.requestedName === plant.name)
+          ) {
+            return direct.species;
+          }
+          const byId = plant.speciesId
+            ? resolvedList.find(
+                (r) =>
+                  r.requestedSpeciesId === plant.speciesId ||
+                  r.species.speciesId === plant.speciesId
+              )
+            : undefined;
+          if (byId) return byId.species;
+          const byName = resolvedList.find(
+            (r) =>
+              r.requestedName?.toLowerCase() === plant.name.toLowerCase() ||
+              r.species.commonName.toLowerCase() === plant.name.toLowerCase()
+          );
+          return byName?.species || null;
+        };
+
+        setOptions((prevOptions) => {
+          let changed = false;
+          const nextOptions = prevOptions.map((opt) => {
+            if (opt.id !== target.id) return opt;
+
+            const nextPlants = opt.plants.map((plant, idx) => {
+              const sp = resolveMatch(plant, idx);
+              if (!sp) return plant;
+
+              const useDbName = sp.speciesId !== 'generic_indian_balcony_ornamental';
+              const nextName = useDbName ? sp.commonName : plant.name;
+              const nextBotanical =
+                sp.careGuide?.botanicalName || plant.botanicalName || '';
+              const nextWatering =
+                sp.careGuide?.watering ||
+                formatWaterLabel(sp.waterFrequency) ||
+                plant.watering;
+              const nextFertilizer =
+                sp.careGuide?.fertilizer || plant.fertilizer;
+              const nextSunlight =
+                sp.careGuide?.sunlight ||
+                (sp.lightNeeds[0] ? formatLightTag(sp.lightNeeds[0]) : '') ||
+                plant.sunlightCare;
+              const nextMaintenance =
+                sp.careGuide?.pruningAndCare ||
+                sp.careGuide?.soilMix ||
+                plant.maintenanceNeeded;
+
+              const hasDbPrice =
+                opt.currencyCode === 'INR' &&
+                sp.effectivePrice !== null &&
+                sp.effectivePrice !== undefined &&
+                sp.effectivePrice > 0;
+              const nextUnitPrice = hasDbPrice
+                ? Math.max(1, Math.round(sp.effectivePrice!))
+                : plant.unitPrice;
+              const nextTotalPrice =
+                nextUnitPrice !== undefined
+                  ? plant.quantity * nextUnitPrice
+                  : plant.totalPrice;
+              const nextSource:
+                | 'owner_override'
+                | 'vendor_min'
+                | 'vendor_average'
+                | 'estimated' = hasDbPrice
+                ? sp.effectivePriceSource === 'owner_override'
+                  ? 'owner_override'
+                  : 'vendor_min'
+                : plant.priceSource || 'estimated';
+
+              if (
+                nextName !== plant.name ||
+                sp.speciesId !== plant.speciesId ||
+                nextBotanical !== (plant.botanicalName || '') ||
+                nextUnitPrice !== plant.unitPrice ||
+                nextSource !== plant.priceSource ||
+                nextWatering !== plant.watering ||
+                nextFertilizer !== plant.fertilizer ||
+                nextSunlight !== plant.sunlightCare ||
+                nextMaintenance !== plant.maintenanceNeeded
+              ) {
+                changed = true;
+              }
+
+              return {
+                ...plant,
+                speciesId: sp.speciesId,
+                name: nextName,
+                botanicalName: nextBotanical,
+                watering: nextWatering,
+                fertilizer: nextFertilizer,
+                sunlightCare: nextSunlight,
+                maintenanceNeeded: nextMaintenance,
+                recommendedSupplyTags:
+                  sp.recommendedSupplyTags.length > 0
+                    ? sp.recommendedSupplyTags
+                    : plant.recommendedSupplyTags,
+                unitPrice: nextUnitPrice,
+                totalPrice: nextTotalPrice,
+                minVendorPrice: sp.minVendorPrice ?? null,
+                ownerPrice: sp.ownerPrice ?? null,
+                effectivePrice: sp.effectivePrice ?? null,
+                vendorListingCount: sp.vendorListingCount,
+                pricedListingCount: sp.pricedListingCount,
+                priceSource: nextSource,
+              };
+            });
+
+            // Sync Itemized Cost plant lines with the plant_pricing table
+            const usedCostIndices = new Set<number>();
+            const nextCostItems = opt.costItems.map((line) => ({ ...line }));
+
+            for (const plant of nextPlants) {
+              const idx = nextCostItems.findIndex((c, i) => {
+                if (usedCostIndices.has(i) || c.category !== 'plant') return false;
+                if (plant.speciesId && c.speciesId === plant.speciesId) return true;
+                const itemLower = c.item.toLowerCase();
+                return itemLower.includes(plant.name.toLowerCase());
+              });
+
+              const hasDbPrice =
+                opt.currencyCode === 'INR' &&
+                plant.effectivePrice !== null &&
+                plant.effectivePrice !== undefined &&
+                plant.effectivePrice > 0;
+
+              if (idx >= 0) {
+                usedCostIndices.add(idx);
+                const row = nextCostItems[idx];
+                const priceVal = hasDbPrice
+                  ? Math.max(1, Math.round(plant.effectivePrice!))
+                  : row.unitPrice;
+                const nextNote = hasDbPrice
+                  ? plant.priceSource === 'owner_override'
+                    ? 'Owner-set catalog price'
+                    : `Min vendor price across ${plant.pricedListingCount || 0} priced listing${
+                        (plant.pricedListingCount || 0) === 1 ? '' : 's'
+                      }`
+                  : row.notes;
+
+                if (
+                  row.speciesId !== plant.speciesId ||
+                  row.unitPrice !== priceVal ||
+                  row.totalPrice !== row.quantity * priceVal ||
+                  row.priceSource !== plant.priceSource ||
+                  row.notes !== nextNote
+                ) {
+                  changed = true;
+                  nextCostItems[idx] = {
+                    ...row,
+                    speciesId: plant.speciesId,
+                    unitPrice: priceVal,
+                    totalPrice: row.quantity * priceVal,
+                    priceSource: plant.priceSource,
+                    notes: nextNote,
+                  };
+                }
+              }
+            }
+
+            if (!changed) return opt;
+
+            const nextEstimatedTotal = nextCostItems.reduce(
+              (sum, r) => sum + r.totalPrice,
+              0
+            );
+            const nextToken = computeTokenAmount(
+              nextEstimatedTotal,
+              opt.currencyCode
+            );
+
+            return {
+              ...opt,
+              plants: nextPlants,
+              costItems: nextCostItems,
+              estimatedTotal: nextEstimatedTotal,
+              tokenDepositAmount: nextToken,
+            };
+          });
+
+          if (changed) {
+            onOptionsUpdated?.(artifact.id, nextOptions);
+          }
+          return changed ? nextOptions : prevOptions;
+        });
+
+        if (!cancelled) {
+          setDbPlantSyncStatus((prev) => ({ ...prev, [target.id]: 'synced' }));
+        }
+      } catch (err) {
+        if (!cancelled && !(err instanceof DOMException && err.name === 'AbortError')) {
+          setDbPlantSyncStatus((prev) => ({ ...prev, [target.id]: 'error' }));
+        }
+      }
+    }
+
+    void syncDesignPlantsFromDb(currentOpt);
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+    // Intentionally keyed on focusedId so selecting a design fetches fresh DB plants & owner pricing
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusedId]);
+
   const canGoPrev = safePage > 0;
   const canGoNext = safePage < pageCount - 1;
 
@@ -785,14 +1054,33 @@ export function LandscapeOptionsGallery({
         p.name.toLowerCase() === species.commonName.toLowerCase()
     );
 
-    const estimatedInrUnit =
-      species.avgVendorPrice && species.avgVendorPrice > 0
-        ? Math.round(species.avgVendorPrice)
+    const hasPricingTablePrice =
+      species.effectivePrice !== null &&
+      species.effectivePrice !== undefined &&
+      species.effectivePrice > 0;
+    const baseInrUnit = hasPricingTablePrice
+      ? Math.round(species.effectivePrice!)
+      : species.minVendorPrice && species.minVendorPrice > 0
+        ? Math.round(species.minVendorPrice)
         : 240;
     const resolvedUnitPrice =
       focusedOption.currencyCode === 'INR'
-        ? estimatedInrUnit
-        : Math.max(8, Math.round(estimatedInrUnit / 25));
+        ? baseInrUnit
+        : Math.max(8, Math.round(baseInrUnit / 25));
+    const resolvedPriceSource: 'owner_override' | 'vendor_min' | 'estimated' =
+      hasPricingTablePrice
+        ? species.effectivePriceSource === 'owner_override'
+          ? 'owner_override'
+          : 'vendor_min'
+        : species.minVendorPrice && species.minVendorPrice > 0
+          ? 'vendor_min'
+          : 'estimated';
+    const resolvedPriceNote =
+      resolvedPriceSource === 'owner_override'
+        ? 'Owner-set catalog price'
+        : resolvedPriceSource === 'vendor_min'
+          ? `Min vendor price across ${species.pricedListingCount || species.vendorListingCount} listings`
+          : 'Selected plant suited to your site conditions';
 
     const updated = options.map((opt) => {
       if (opt.id !== targetOptionId) return opt;
@@ -847,12 +1135,12 @@ export function LandscapeOptionsGallery({
             unitPrice: resolvedUnitPrice,
             totalPrice: resolvedUnitPrice,
             avgVendorPrice: species.avgVendorPrice,
+            minVendorPrice: species.minVendorPrice ?? null,
+            ownerPrice: species.ownerPrice ?? null,
+            effectivePrice: species.effectivePrice ?? null,
             vendorListingCount: species.vendorListingCount,
             pricedListingCount: species.pricedListingCount,
-            priceSource:
-              species.avgVendorPrice && species.avgVendorPrice > 0
-                ? 'vendor_average'
-                : 'estimated',
+            priceSource: resolvedPriceSource,
             recommendedSupplyTags: species.recommendedSupplyTags,
           },
         ];
@@ -866,10 +1154,9 @@ export function LandscapeOptionsGallery({
             quantity: 1,
             unitPrice: resolvedUnitPrice,
             totalPrice: resolvedUnitPrice,
-            notes:
-              species.avgVendorPrice && species.avgVendorPrice > 0
-                ? `Selected plant · Avg vendor price across ${species.vendorListingCount} listings`
-                : 'Selected plant suited to your site conditions',
+            speciesId: species.speciesId,
+            priceSource: resolvedPriceSource,
+            notes: resolvedPriceNote,
           },
         ];
       }
@@ -1562,10 +1849,10 @@ export function LandscapeOptionsGallery({
                 </div>
               )}
 
-              {/* TAB 2: MATERIAL PICTURES + PRICES + PLANT CARE & MAINTENANCE */}
+              {/* TAB 2: MATERIAL PICTURES + PLANT CARE & MAINTENANCE (NO PRICES) */}
               {detailTab === 'material' && (
                 <div className="space-y-5">
-                  {/* Section A: Materials Used in Rendered Photo (Picture, Price & Details) */}
+                  {/* Section A: Materials Used in Rendered Photo (Picture & Details only) */}
                   <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
@@ -1573,8 +1860,7 @@ export function LandscapeOptionsGallery({
                           Materials Used in Rendered Design
                         </h5>
                         <p className="text-[11px] text-[#6B746C] mt-0.5">
-                          Product thumbnails matched to your rendered photo, with
-                          unit pricing &amp; finish details
+                          Materials, planters, lighting, and finish details matched to your rendered photo
                         </p>
                       </div>
                       <span className="text-[11px] text-[#6B746C] font-mono-tabular">
@@ -1586,13 +1872,6 @@ export function LandscapeOptionsGallery({
                       {focusedOption.decorItems.map((item, idx) => {
                         const cacheKey = `${focusedOption.id}::decor::${item.name}`;
                         const thumb = thumbnails[cacheKey];
-                        const pricing = resolveLinePricing(
-                          item.unitPrice,
-                          item.totalPrice,
-                          item.quantity,
-                          item.name,
-                          focusedOption.costItems
-                        );
 
                         return (
                           <li
@@ -1659,18 +1938,10 @@ export function LandscapeOptionsGallery({
                               </div>
                             </div>
 
-                            {/* Price & Quantity Against Material */}
-                            <div className="flex sm:flex-col items-baseline sm:items-end justify-between gap-1 shrink-0 border-t sm:border-t-0 pt-2 sm:pt-0 border-[#F0ECE4]">
-                              <p className="font-mono-tabular text-sm font-semibold text-[#1B3B2B]">
-                                {pricing.totalPrice > 0
-                                  ? `${focusedOption.currencySymbol}${pricing.totalPrice.toLocaleString()}`
-                                  : 'Included'}
-                              </p>
-                              <p className="font-mono-tabular text-[11px] text-[#6B746C]">
+                            {/* Quantity Only (No Prices in Material & Plant Care Tab) */}
+                            <div className="flex sm:flex-col items-baseline sm:items-end justify-end gap-1 shrink-0 border-t sm:border-t-0 pt-2 sm:pt-0 border-[#F0ECE4]">
+                              <p className="font-mono-tabular text-xs font-medium text-[#525B53]">
                                 Qty {item.quantity}
-                                {pricing.unitPrice > 0
-                                  ? ` · ${focusedOption.currencySymbol}${pricing.unitPrice.toLocaleString()} ea`
-                                  : ''}
                               </p>
                             </div>
                           </li>
@@ -1685,7 +1956,7 @@ export function LandscapeOptionsGallery({
                     </div>
                   </div>
 
-                  {/* Section B: Plants, Plant Care & Ongoing Maintenance Needed */}
+                  {/* Section B: Database Plants, Plant Care & Ongoing Maintenance Needed */}
                   <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
@@ -1693,33 +1964,39 @@ export function LandscapeOptionsGallery({
                           Plants, Care Guide &amp; Maintenance
                         </h5>
                         <p className="text-[11px] text-[#6B746C] mt-0.5">
-                          Watering, fertilizer, light placement, and routine
-                          maintenance for every selected plant
+                          Fetched from the plant catalog database — watering, fertilizer, light placement, and routine care
                         </p>
                       </div>
-                      <span className="text-[11px] text-[#6B746C] font-mono-tabular">
-                        {focusedOption.plants.length} varieties
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {dbPlantSyncStatus[focusedOption.id] === 'loading' && (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#1B3B2B]">
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            Syncing DB…
+                          </span>
+                        )}
+                        {dbPlantSyncStatus[focusedOption.id] === 'synced' && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#216342]">
+                            <Check className="h-3 w-3" />
+                            From plant database
+                          </span>
+                        )}
+                        <span className="text-[11px] text-[#6B746C] font-mono-tabular">
+                          {focusedOption.plants.length} varieties
+                        </span>
+                      </div>
                     </div>
 
                     <div className="space-y-3">
                       {focusedOption.plants.map((plant, idx) => {
                         const cacheKey = `${focusedOption.id}::plant::${plant.name}`;
                         const thumb = thumbnails[cacheKey];
-                        const pricing = resolveLinePricing(
-                          plant.unitPrice,
-                          plant.totalPrice,
-                          plant.quantity,
-                          plant.name,
-                          focusedOption.costItems
-                        );
 
                         return (
                           <div
-                            key={`${plant.name}-${idx}`}
+                            key={`${plant.speciesId || plant.name}-${idx}`}
                             className="rounded-xl border border-[#E6E0D5] bg-white p-3.5 sm:p-4 space-y-3"
                           >
-                            {/* Top Row: Thumbnail + Name + Placement + Price */}
+                            {/* Top Row: Thumbnail + DB Name + Placement + Qty (No Prices) */}
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                               <div className="flex items-start gap-3.5 min-w-0 flex-1">
                                 <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[#E4DFD4] bg-[#F5F2EA] flex items-center justify-center">
@@ -1776,23 +2053,10 @@ export function LandscapeOptionsGallery({
                                 </div>
                               </div>
 
-                              <div className="flex sm:flex-col items-baseline sm:items-end justify-between gap-1 shrink-0">
-                                <p className="font-mono-tabular text-sm font-semibold text-[#1B3B2B]">
-                                  {pricing.totalPrice > 0
-                                    ? `${focusedOption.currencySymbol}${pricing.totalPrice.toLocaleString()}`
-                                    : 'Included'}
-                                </p>
-                                <p className="font-mono-tabular text-[11px] text-[#6B746C]">
+                              <div className="flex sm:flex-col items-baseline sm:items-end justify-end gap-1 shrink-0">
+                                <p className="font-mono-tabular text-xs font-medium text-[#525B53]">
                                   Qty {plant.quantity}
-                                  {pricing.unitPrice > 0
-                                    ? ` · ${focusedOption.currencySymbol}${pricing.unitPrice.toLocaleString()} ea`
-                                    : ''}
                                 </p>
-                                {plant.priceSource === 'vendor_average' && (
-                                  <p className="text-[10px] font-medium text-[#216342]">
-                                    Avg vendor price
-                                  </p>
-                                )}
                               </div>
                             </div>
 
@@ -1936,6 +2200,16 @@ export function LandscapeOptionsGallery({
                                   {removed && (
                                     <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9A4B35]">
                                       Removed
+                                    </span>
+                                  )}
+                                  {!removed && line.priceSource === 'owner_override' && (
+                                    <span className="text-[10px] font-medium text-[#1B3B2B]">
+                                      Owner price
+                                    </span>
+                                  )}
+                                  {!removed && line.priceSource === 'vendor_min' && (
+                                    <span className="text-[10px] font-medium text-[#256D85]">
+                                      Min vendor
                                     </span>
                                   )}
                                 </div>

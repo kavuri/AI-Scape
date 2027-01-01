@@ -8,6 +8,7 @@ import {
   matchProductToCuratedSpecies,
 } from './plantTaxonomy.ts';
 import {
+  plantPricing,
   plantSpecies,
   users,
   vendorPlantListings,
@@ -35,6 +36,12 @@ export interface SpeciesWithVendorPricing {
   avgVendorPrice: number | null;
   minVendorPrice: number | null;
   maxVendorPrice: number | null;
+  ownerPrice: number | null;
+  effectivePrice: number | null;
+  effectivePriceSource: 'owner_override' | 'vendor_min' | 'none';
+  pricingNotes: string | null;
+  pricingUpdatedBy: string | null;
+  pricingUpdatedAt: string | null;
   totalVendorQuantity: number;
   sampleVendorProducts: Array<{
     listingId: string;
@@ -442,36 +449,70 @@ async function querySpeciesWithPricing(params: {
       minVendorPrice: minPriceExpr,
       maxVendorPrice: maxPriceExpr,
       totalVendorQuantity: totalQtyExpr,
+      tableMinVendorPrice: plantPricing.minVendorPrice,
+      ownerPrice: plantPricing.ownerPrice,
+      pricingNotes: plantPricing.notes,
+      pricingUpdatedBy: plantPricing.updatedBy,
+      pricingUpdatedAt: plantPricing.updatedAt,
     })
     .from(plantSpecies)
     .leftJoin(vendorPlantListings, eq(vendorPlantListings.speciesId, plantSpecies.speciesId))
+    .leftJoin(plantPricing, eq(plantPricing.speciesId, plantSpecies.speciesId))
     .where(whereExpr)
-    .groupBy(plantSpecies.speciesId)
+    .groupBy(plantSpecies.speciesId, plantPricing.speciesId)
     .orderBy(...orderByClauses)
     .limit(params.limit);
 
-  return rows.map((r) => ({
-    speciesId: r.speciesId,
-    commonName: r.commonName,
-    aliases: r.aliases || [],
-    lightNeeds: r.lightNeeds || [],
-    avoidConditions: r.avoidConditions || [],
-    waterFrequency: r.waterFrequency,
-    humidityNeed: r.humidityNeed,
-    petSafe: r.petSafe,
-    difficulty: r.difficulty,
-    balconySuitable: r.balconySuitable,
-    recommendedSupplyTags: r.recommendedSupplyTags || [],
-    careGuide: r.careGuide || null,
-    hasEmbedding: Boolean(r.hasEmbedding),
-    vendorListingCount: r.vendorListingCount ?? 0,
-    pricedListingCount: r.pricedListingCount ?? 0,
-    avgVendorPrice: r.avgVendorPrice !== null ? Number(r.avgVendorPrice) : null,
-    minVendorPrice: r.minVendorPrice !== null ? Number(r.minVendorPrice) : null,
-    maxVendorPrice: r.maxVendorPrice !== null ? Number(r.maxVendorPrice) : null,
-    totalVendorQuantity: r.totalVendorQuantity ?? 0,
-    sampleVendorProducts: [],
-  }));
+  return rows.map((r) => {
+    const liveMin = r.minVendorPrice !== null ? Number(r.minVendorPrice) : null;
+    const storedMin = r.tableMinVendorPrice !== null ? Number(r.tableMinVendorPrice) : null;
+    const minVendorPrice =
+      storedMin !== null && Number.isFinite(storedMin) && storedMin > 0
+        ? storedMin
+        : liveMin !== null && Number.isFinite(liveMin) && liveMin > 0
+          ? liveMin
+          : null;
+    const ownerPrice =
+      r.ownerPrice !== null && Number.isFinite(Number(r.ownerPrice)) && Number(r.ownerPrice) > 0
+        ? Number(r.ownerPrice)
+        : null;
+    const effectivePrice = ownerPrice ?? minVendorPrice;
+    const effectivePriceSource: 'owner_override' | 'vendor_min' | 'none' =
+      ownerPrice !== null
+        ? 'owner_override'
+        : minVendorPrice !== null
+          ? 'vendor_min'
+          : 'none';
+
+    return {
+      speciesId: r.speciesId,
+      commonName: r.commonName,
+      aliases: r.aliases || [],
+      lightNeeds: r.lightNeeds || [],
+      avoidConditions: r.avoidConditions || [],
+      waterFrequency: r.waterFrequency,
+      humidityNeed: r.humidityNeed,
+      petSafe: r.petSafe,
+      difficulty: r.difficulty,
+      balconySuitable: r.balconySuitable,
+      recommendedSupplyTags: r.recommendedSupplyTags || [],
+      careGuide: r.careGuide || null,
+      hasEmbedding: Boolean(r.hasEmbedding),
+      vendorListingCount: r.vendorListingCount ?? 0,
+      pricedListingCount: r.pricedListingCount ?? 0,
+      avgVendorPrice: r.avgVendorPrice !== null ? Number(r.avgVendorPrice) : null,
+      minVendorPrice,
+      maxVendorPrice: r.maxVendorPrice !== null ? Number(r.maxVendorPrice) : null,
+      ownerPrice,
+      effectivePrice,
+      effectivePriceSource,
+      pricingNotes: r.pricingNotes || null,
+      pricingUpdatedBy: r.pricingUpdatedBy || null,
+      pricingUpdatedAt: r.pricingUpdatedAt ? r.pricingUpdatedAt.toISOString() : null,
+      totalVendorQuantity: r.totalVendorQuantity ?? 0,
+      sampleVendorProducts: [],
+    };
+  });
 }
 
 /**
@@ -695,6 +736,284 @@ export async function getPlantSpeciesStats() {
 }
 
 /**
+ * Resolves a list of design plants (by speciesId and/or name) against the canonical
+ * plant_species + plant_pricing database tables so the UI always displays real DB
+ * records and authoritative pricing (owner_price ?? min_vendor_price).
+ */
+export async function getPlantSpeciesByIdsOrNames(params: {
+  speciesIds?: string[];
+  plantNames?: string[];
+}): Promise<Array<{ requestedSpeciesId: string | null; requestedName: string | null; species: SpeciesWithVendorPricing }>> {
+  try {
+    await ensurePlantSpeciesBootstrapped();
+    const speciesMap = await getAllSpeciesPricingMap();
+
+    const ids = Array.isArray(params.speciesIds) ? params.speciesIds.slice(0, 50) : [];
+    const names = Array.isArray(params.plantNames) ? params.plantNames.slice(0, 50) : [];
+    const count = Math.max(ids.length, names.length);
+    const results: Array<{
+      requestedSpeciesId: string | null;
+      requestedName: string | null;
+      species: SpeciesWithVendorPricing;
+    }> = [];
+
+    for (let i = 0; i < count; i++) {
+      const requestedSpeciesId = ids[i]?.trim() || null;
+      const requestedName = names[i]?.trim() || null;
+      if (!requestedSpeciesId && !requestedName) continue;
+      const resolved = resolveDesignPlantToSpecies(
+        requestedName || '',
+        undefined,
+        requestedSpeciesId || undefined,
+        speciesMap
+      );
+      if (resolved) {
+        results.push({ requestedSpeciesId, requestedName, species: resolved });
+      }
+    }
+
+    return results;
+  } catch (error) {
+    console.error('Failed to resolve plant species by IDs/names:', error);
+    throw new Error('Database query failed. Please try again later.', { cause: error });
+  }
+}
+
+/**
+ * Re-computes min_vendor_price for every species in plant_pricing from
+ * vendor_plant_listings (never overwrites owner_price, notes, or updated_by).
+ */
+export async function syncPlantPricingFromVendors(): Promise<{
+  syncedCount: number;
+  withVendorMinCount: number;
+}> {
+  try {
+    await ensurePlantSpeciesBootstrapped();
+    await db.execute(sql`
+      INSERT INTO plant_pricing (species_id, min_vendor_price, currency, synced_at, updated_at)
+      SELECT
+        ps.species_id,
+        MIN(vpl.price) FILTER (WHERE vpl.price IS NOT NULL AND vpl.price > 0) AS min_vendor_price,
+        'INR',
+        NOW(),
+        NOW()
+      FROM plant_species ps
+      LEFT JOIN vendor_plant_listings vpl ON vpl.species_id = ps.species_id
+      GROUP BY ps.species_id
+      ON CONFLICT (species_id) DO UPDATE SET
+        min_vendor_price = EXCLUDED.min_vendor_price,
+        synced_at = NOW();
+    `);
+
+    const [summary] = await db
+      .select({
+        total: sql<number>`COUNT(*)::int`,
+        withMin: sql<number>`COUNT(${plantPricing.minVendorPrice}) FILTER (WHERE ${plantPricing.minVendorPrice} IS NOT NULL AND ${plantPricing.minVendorPrice} > 0)::int`,
+      })
+      .from(plantPricing);
+
+    return {
+      syncedCount: summary?.total ?? 0,
+      withVendorMinCount: summary?.withMin ?? 0,
+    };
+  } catch (error) {
+    console.error('Failed to sync plant_pricing from vendors:', error);
+    throw new Error('Unable to sync plant pricing right now.', { cause: error });
+  }
+}
+
+export async function listPlantPricingRows(params?: {
+  search?: string;
+  filter?: 'all' | 'overridden' | 'vendor_min' | 'unpriced';
+}) {
+  try {
+    await ensurePlantSpeciesBootstrapped();
+
+    const rows = await db
+      .select({
+        speciesId: plantSpecies.speciesId,
+        commonName: plantSpecies.commonName,
+        careGuide: plantSpecies.careGuide,
+        difficulty: plantSpecies.difficulty,
+        waterFrequency: plantSpecies.waterFrequency,
+        petSafe: plantSpecies.petSafe,
+        balconySuitable: plantSpecies.balconySuitable,
+        vendorListingCount: sql<number>`COUNT(${vendorPlantListings.listingId})::int`,
+        pricedListingCount: sql<number>`COUNT(${vendorPlantListings.price}) FILTER (WHERE ${vendorPlantListings.price} IS NOT NULL AND ${vendorPlantListings.price} > 0)::int`,
+        liveMinVendorPrice: sql<string | null>`MIN(${vendorPlantListings.price}) FILTER (WHERE ${vendorPlantListings.price} IS NOT NULL AND ${vendorPlantListings.price} > 0)`,
+        liveMaxVendorPrice: sql<string | null>`MAX(${vendorPlantListings.price}) FILTER (WHERE ${vendorPlantListings.price} IS NOT NULL AND ${vendorPlantListings.price} > 0)`,
+        storedMinVendorPrice: plantPricing.minVendorPrice,
+        ownerPrice: plantPricing.ownerPrice,
+        currency: plantPricing.currency,
+        notes: plantPricing.notes,
+        updatedBy: plantPricing.updatedBy,
+        syncedAt: plantPricing.syncedAt,
+        updatedAt: plantPricing.updatedAt,
+      })
+      .from(plantSpecies)
+      .leftJoin(vendorPlantListings, eq(vendorPlantListings.speciesId, plantSpecies.speciesId))
+      .leftJoin(plantPricing, eq(plantPricing.speciesId, plantSpecies.speciesId))
+      .groupBy(plantSpecies.speciesId, plantPricing.speciesId)
+      .orderBy(asc(plantSpecies.commonName));
+
+    const normalized = rows.map((r) => {
+      const liveMin =
+        r.liveMinVendorPrice !== null && Number(r.liveMinVendorPrice) > 0
+          ? Number(r.liveMinVendorPrice)
+          : null;
+      const liveMax =
+        r.liveMaxVendorPrice !== null && Number(r.liveMaxVendorPrice) > 0
+          ? Number(r.liveMaxVendorPrice)
+          : null;
+      const storedMin =
+        r.storedMinVendorPrice !== null && Number(r.storedMinVendorPrice) > 0
+          ? Number(r.storedMinVendorPrice)
+          : null;
+      const minVendorPrice = storedMin ?? liveMin;
+      const ownerPrice =
+        r.ownerPrice !== null && Number(r.ownerPrice) > 0 ? Number(r.ownerPrice) : null;
+      const effectivePrice = ownerPrice ?? minVendorPrice;
+      const priceSource: 'owner_override' | 'vendor_min' | 'none' =
+        ownerPrice !== null
+          ? 'owner_override'
+          : minVendorPrice !== null
+            ? 'vendor_min'
+            : 'none';
+
+      return {
+        speciesId: r.speciesId,
+        commonName: r.commonName,
+        botanicalName: r.careGuide?.botanicalName || null,
+        difficulty: r.difficulty,
+        waterFrequency: r.waterFrequency,
+        petSafe: r.petSafe,
+        balconySuitable: r.balconySuitable,
+        vendorListingCount: r.vendorListingCount ?? 0,
+        pricedListingCount: r.pricedListingCount ?? 0,
+        liveMinVendorPrice: liveMin,
+        liveMaxVendorPrice: liveMax,
+        minVendorPrice,
+        ownerPrice,
+        effectivePrice,
+        priceSource,
+        currency: r.currency || 'INR',
+        notes: r.notes || null,
+        updatedBy: r.updatedBy || null,
+        syncedAt: r.syncedAt ? r.syncedAt.toISOString() : null,
+        updatedAt: r.updatedAt ? r.updatedAt.toISOString() : null,
+      };
+    });
+
+    const summary = {
+      total: normalized.length,
+      overridden: normalized.filter((r) => r.priceSource === 'owner_override').length,
+      vendorMin: normalized.filter((r) => r.priceSource === 'vendor_min').length,
+      unpriced: normalized.filter((r) => r.priceSource === 'none').length,
+    };
+
+    const searchLower = params?.search?.trim().toLowerCase() || '';
+    const filter = params?.filter || 'all';
+
+    const filtered = normalized.filter((row) => {
+      if (filter === 'overridden' && row.priceSource !== 'owner_override') return false;
+      if (filter === 'vendor_min' && row.priceSource !== 'vendor_min') return false;
+      if (filter === 'unpriced' && row.priceSource !== 'none') return false;
+      if (!searchLower) return true;
+      return (
+        row.commonName.toLowerCase().includes(searchLower) ||
+        row.speciesId.toLowerCase().includes(searchLower) ||
+        (row.botanicalName || '').toLowerCase().includes(searchLower)
+      );
+    });
+
+    // Show overridden & vendor-priced species first for quick owner management
+    filtered.sort((a, b) => {
+      const rank = (s: 'owner_override' | 'vendor_min' | 'none') =>
+        s === 'owner_override' ? 0 : s === 'vendor_min' ? 1 : 2;
+      const diff = rank(a.priceSource) - rank(b.priceSource);
+      if (diff !== 0) return diff;
+      return a.commonName.localeCompare(b.commonName);
+    });
+
+    return { rows: filtered, summary };
+  } catch (error) {
+    console.error('Failed to list plant_pricing rows:', error);
+    throw new Error('Unable to load plant pricing table.', { cause: error });
+  }
+}
+
+export async function updateOwnerPlantPrice(params: {
+  speciesId: string;
+  ownerPrice: number | null;
+  notes?: string | null;
+  updatedBy: string;
+}) {
+  try {
+    await ensurePlantSpeciesBootstrapped();
+
+    // Ensure the speciesId exists in plant_species
+    const [exists] = await db
+      .select({ speciesId: plantSpecies.speciesId })
+      .from(plantSpecies)
+      .where(eq(plantSpecies.speciesId, params.speciesId))
+      .limit(1);
+
+    if (!exists) {
+      return null;
+    }
+
+    // Read current minimum vendor price to preserve/seed on upsert
+    const [minRow] = await db
+      .select({
+        minPrice: sql<string | null>`MIN(${vendorPlantListings.price}) FILTER (WHERE ${vendorPlantListings.price} IS NOT NULL AND ${vendorPlantListings.price} > 0)`,
+      })
+      .from(vendorPlantListings)
+      .where(eq(vendorPlantListings.speciesId, params.speciesId));
+
+    const minVendorStr =
+      minRow?.minPrice !== null && minRow?.minPrice !== undefined && Number(minRow.minPrice) > 0
+        ? Number(minRow.minPrice).toFixed(2)
+        : null;
+    const ownerPriceStr =
+      params.ownerPrice !== null ? Number(params.ownerPrice).toFixed(2) : null;
+    const cleanNotes =
+      typeof params.notes === 'string' && params.notes.trim()
+        ? params.notes.trim().slice(0, 300)
+        : null;
+
+    await db
+      .insert(plantPricing)
+      .values({
+        speciesId: params.speciesId,
+        minVendorPrice: minVendorStr,
+        ownerPrice: ownerPriceStr,
+        currency: 'INR',
+        notes: cleanNotes,
+        updatedBy: params.updatedBy,
+        syncedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: plantPricing.speciesId,
+        set: {
+          minVendorPrice: sql`COALESCE(${plantPricing.minVendorPrice}, ${minVendorStr})`,
+          ownerPrice: ownerPriceStr,
+          notes: cleanNotes,
+          updatedBy: params.updatedBy,
+          updatedAt: new Date(),
+        },
+      });
+
+    const { rows, summary } = await listPlantPricingRows({ search: params.speciesId });
+    const updatedRow = rows.find((r) => r.speciesId === params.speciesId) || null;
+    return { row: updatedRow, summary };
+  } catch (error) {
+    console.error('Failed to update owner plant price:', error);
+    throw new Error('Unable to save owner plant price.', { cause: error });
+  }
+}
+
+/**
  * Syncs newly scraped or vendor-direct catalog items into PostgreSQL vendor_plant_listings /
  * vendor_supply_listings, linking every plant item to plant_species.species_id so AVG(price)
  * stays automatically up-to-date.
@@ -838,6 +1157,10 @@ export async function syncVendorItemsToSql(
           });
         syncedSupplies++;
       }
+    }
+
+    if (syncedPlants > 0) {
+      await syncPlantPricingFromVendors().catch(() => {});
     }
 
     return { syncedPlants, syncedSupplies };

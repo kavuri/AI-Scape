@@ -9,6 +9,7 @@ import {
   ClipboardList,
   ExternalLink,
   FileText,
+  IndianRupee,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -29,6 +30,7 @@ import OwnerGardenersView from './owner/OwnerGardenersView';
 import OwnerInvoicesView from './owner/OwnerInvoicesView';
 import OwnerOffersView from './owner/OwnerOffersView';
 import OwnerOrdersView from './owner/OwnerOrdersView';
+import OwnerPlantPricingView from './owner/OwnerPlantPricingView';
 import OwnerVendorStoresView from './owner/OwnerVendorStoresView';
 import { formatINR, ownerApiFetch } from './owner/ownerUtils';
 
@@ -39,6 +41,7 @@ type OwnerTab =
   | 'gardeners'
   | 'calendar'
   | 'contracts'
+  | 'plant_pricing'
   | 'vendor_stores'
   | 'invoices'
   | 'feedback';
@@ -62,6 +65,7 @@ const NAV_ITEMS: Array<{
   { id: 'gardeners', label: 'Gardeners', icon: Users },
   { id: 'calendar', label: 'Availability', icon: CalendarDays },
   { id: 'contracts', label: 'Pre-Contracts', icon: Building2 },
+  { id: 'plant_pricing', label: 'Plant Pricing', icon: IndianRupee },
   { id: 'vendor_stores', label: 'Vendor Stores', icon: Store },
   { id: 'invoices', label: 'Materials Invoices', icon: FileText },
   { id: 'feedback', label: 'Feedback & Reviews', icon: MessageSquareQuote },
@@ -560,6 +564,10 @@ export default function OwnerConsole({
                   onRefresh={loadOverview}
                   onToast={showToast}
                 />
+              )}
+
+              {activeTab === 'plant_pricing' && (
+                <OwnerPlantPricingView onToast={showToast} />
               )}
 
               {activeTab === 'vendor_stores' && (

@@ -143,8 +143,38 @@ export const vendorSupplyListings = pgTable(
   ]
 );
 
-export const plantSpeciesRelations = relations(plantSpecies, ({ many }) => ({
+export const plantPricing = pgTable(
+  'plant_pricing',
+  {
+    speciesId: text('species_id')
+      .primaryKey()
+      .references(() => plantSpecies.speciesId, { onDelete: 'cascade' }),
+    minVendorPrice: numeric('min_vendor_price', { precision: 10, scale: 2 }),
+    ownerPrice: numeric('owner_price', { precision: 10, scale: 2 }),
+    currency: text('currency').notNull().default('INR'),
+    notes: text('notes'),
+    updatedBy: text('updated_by'),
+    syncedAt: timestamp('synced_at').defaultNow(),
+    updatedAt: timestamp('updated_at').defaultNow(),
+  },
+  (table) => [
+    index('idx_plant_pricing_owner_price').on(table.ownerPrice),
+  ]
+);
+
+export const plantSpeciesRelations = relations(plantSpecies, ({ many, one }) => ({
   vendorListings: many(vendorPlantListings),
+  pricing: one(plantPricing, {
+    fields: [plantSpecies.speciesId],
+    references: [plantPricing.speciesId],
+  }),
+}));
+
+export const plantPricingRelations = relations(plantPricing, ({ one }) => ({
+  species: one(plantSpecies, {
+    fields: [plantPricing.speciesId],
+    references: [plantSpecies.speciesId],
+  }),
 }));
 
 export const vendorStoresRelations = relations(vendorStores, ({ many }) => ({

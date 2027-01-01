@@ -64,6 +64,10 @@ export interface MatchedSpeciesCard {
   vendorListingCount: number;
   pricedListingCount: number;
   avgVendorPrice: number | null;
+  minVendorPrice?: number | null;
+  ownerPrice?: number | null;
+  effectivePrice?: number | null;
+  effectivePriceSource?: 'owner_override' | 'vendor_min' | 'none';
   matchScore?: number;
   matchLevel?: 'exact' | 'close' | 'partial';
   matchesLight?: boolean;
@@ -1094,9 +1098,25 @@ export function DesignPlantPicker({
                         )}
                       </div>
                       <div className="text-right shrink-0">
-                        {sp.avgVendorPrice !== null && sp.avgVendorPrice > 0 ? (
+                        {sp.effectivePrice !== null &&
+                        sp.effectivePrice !== undefined &&
+                        sp.effectivePrice > 0 ? (
                           <p className="font-mono-tabular text-xs font-semibold text-[#1B3B2B]">
-                            ₹{Math.round(sp.avgVendorPrice)} avg
+                            ₹{Math.round(sp.effectivePrice)}{' '}
+                            <span className="text-[10px] font-normal text-[#6B746C]">
+                              {sp.effectivePriceSource === 'owner_override'
+                                ? 'set'
+                                : 'min'}
+                            </span>
+                          </p>
+                        ) : sp.minVendorPrice !== null &&
+                          sp.minVendorPrice !== undefined &&
+                          sp.minVendorPrice > 0 ? (
+                          <p className="font-mono-tabular text-xs font-semibold text-[#1B3B2B]">
+                            ₹{Math.round(sp.minVendorPrice)}{' '}
+                            <span className="text-[10px] font-normal text-[#6B746C]">
+                              min
+                            </span>
                           </p>
                         ) : (
                           <p className="font-mono-tabular text-[11px] text-[#6B746C]">

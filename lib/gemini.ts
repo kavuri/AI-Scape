@@ -25,8 +25,10 @@ function formatSpeciesCatalogForPrompt(candidates: SpeciesWithVendorPricing[]): 
   const lines = candidates.map((sp) => {
     const aliases = sp.aliases.slice(0, 3).join(', ');
     const priceInfo =
-      sp.avgVendorPrice !== null && sp.avgVendorPrice > 0
-        ? `avg_vendor_price=₹${Math.round(sp.avgVendorPrice)} (across ${sp.pricedListingCount} priced / ${sp.vendorListingCount} total vendor listings)`
+      sp.effectivePrice !== null && sp.effectivePrice > 0
+        ? sp.effectivePriceSource === 'owner_override'
+          ? `price=₹${Math.round(sp.effectivePrice)} (owner-set catalog price)`
+          : `price=₹${Math.round(sp.effectivePrice)} (min vendor price across ${sp.pricedListingCount} priced / ${sp.vendorListingCount} total vendor listings)`
         : `vendor_listings=${sp.vendorListingCount} (price pending)`;
     const petLabel =
       sp.petSafe === true ? 'pet_safe=true' : sp.petSafe === false ? 'pet_safe=false' : 'pet_safe=unknown';
@@ -775,29 +777,37 @@ export async function executeGenerateLandscapeOptions(params: {
       if (costIdx >= 0) usedCostIndices.add(costIdx);
       const matchedCost = costIdx >= 0 ? costItems[costIdx] : undefined;
 
-      // Apply AVG(vendor_plant_listings.price) when available (INR vendor catalog)
-      const hasAvgVendorPrice =
+      // Apply authoritative plant_pricing table price (owner_price ?? min_vendor_price)
+      const hasPricingTablePrice =
         currencyCode === 'INR' &&
         resolved !== null &&
-        resolved.avgVendorPrice !== null &&
-        resolved.avgVendorPrice > 0;
+        resolved.effectivePrice !== null &&
+        resolved.effectivePrice > 0;
 
-      const unitPrice = hasAvgVendorPrice
-        ? Math.max(1, Math.round(resolved!.avgVendorPrice!))
+      const unitPrice = hasPricingTablePrice
+        ? Math.max(1, Math.round(resolved!.effectivePrice!))
         : Math.max(0, Math.round(Number(p.unitPrice) || matchedCost?.unitPrice || 0));
 
-      const priceSource: 'vendor_average' | 'estimated' = hasAvgVendorPrice
-        ? 'vendor_average'
+      const priceSource: 'owner_override' | 'vendor_min' | 'estimated' = hasPricingTablePrice
+        ? resolved!.effectivePriceSource === 'owner_override'
+          ? 'owner_override'
+          : 'vendor_min'
         : 'estimated';
 
-      // Keep corresponding costItems entry synchronized with average vendor price
+      const pricingNoteText = hasPricingTablePrice
+        ? priceSource === 'owner_override'
+          ? 'Owner-set catalog price'
+          : `Min vendor price across ${resolved!.pricedListingCount} priced listing${resolved!.pricedListingCount === 1 ? '' : 's'}`
+        : undefined;
+
+      // Keep corresponding costItems entry synchronized with plant_pricing table
       if (matchedCost) {
         matchedCost.speciesId = resolved?.speciesId;
         matchedCost.priceSource = priceSource;
-        if (hasAvgVendorPrice) {
+        if (hasPricingTablePrice) {
           matchedCost.unitPrice = unitPrice;
           matchedCost.totalPrice = matchedCost.quantity * unitPrice;
-          matchedCost.notes = `Avg vendor price across ${resolved!.pricedListingCount} priced listing${resolved!.pricedListingCount === 1 ? '' : 's'}`;
+          matchedCost.notes = pricingNoteText;
         }
       } else if (resolved) {
         costItems.unshift({
@@ -809,9 +819,7 @@ export async function executeGenerateLandscapeOptions(params: {
           totalPrice: qty * unitPrice,
           speciesId: resolved.speciesId,
           priceSource,
-          notes: hasAvgVendorPrice
-            ? `Avg vendor price across ${resolved.pricedListingCount} priced listing${resolved.pricedListingCount === 1 ? '' : 's'}`
-            : undefined,
+          notes: pricingNoteText,
         });
       }
 
@@ -825,6 +833,9 @@ export async function executeGenerateLandscapeOptions(params: {
         unitPrice,
         totalPrice: qty * unitPrice,
         avgVendorPrice: resolved?.avgVendorPrice ?? null,
+        minVendorPrice: resolved?.minVendorPrice ?? null,
+        ownerPrice: resolved?.ownerPrice ?? null,
+        effectivePrice: resolved?.effectivePrice ?? null,
         vendorListingCount: resolved?.vendorListingCount ?? 0,
         pricedListingCount: resolved?.pricedListingCount ?? 0,
         priceSource,
@@ -1225,14 +1236,16 @@ export async function executeGenerateDesignPlan(params: {
         ? resolved.commonName
         : p.name;
 
-    const hasAvgVendorPrice =
+    const hasPricingTablePrice =
       currencyCode === 'INR' &&
       resolved !== null &&
-      resolved.avgVendorPrice !== null &&
-      resolved.avgVendorPrice > 0;
+      resolved.effectivePrice !== null &&
+      resolved.effectivePrice > 0;
 
-    const priceSource: 'vendor_average' | 'estimated' = hasAvgVendorPrice
-      ? 'vendor_average'
+    const priceSource: 'owner_override' | 'vendor_min' | 'estimated' = hasPricingTablePrice
+      ? resolved!.effectivePriceSource === 'owner_override'
+        ? 'owner_override'
+        : 'vendor_min'
       : 'estimated';
 
     const costIdx = matchCostItemForPlant(
@@ -1247,11 +1260,14 @@ export async function executeGenerateDesignPlan(params: {
       const row = costItems[costIdx];
       row.speciesId = resolved?.speciesId;
       row.priceSource = priceSource;
-      if (hasAvgVendorPrice) {
-        const avg = Math.max(1, Math.round(resolved!.avgVendorPrice!));
-        row.unitPrice = avg;
-        row.totalPrice = row.quantity * avg;
-        row.notes = `Avg vendor price across ${resolved!.pricedListingCount} priced listing${resolved!.pricedListingCount === 1 ? '' : 's'}`;
+      if (hasPricingTablePrice) {
+        const effective = Math.max(1, Math.round(resolved!.effectivePrice!));
+        row.unitPrice = effective;
+        row.totalPrice = row.quantity * effective;
+        row.notes =
+          priceSource === 'owner_override'
+            ? 'Owner-set catalog price'
+            : `Min vendor price across ${resolved!.pricedListingCount} priced listing${resolved!.pricedListingCount === 1 ? '' : 's'}`;
       }
     }
 
@@ -1262,6 +1278,9 @@ export async function executeGenerateDesignPlan(params: {
       botanicalName: p.botanicalName || resolved?.careGuide?.botanicalName || '',
       placement,
       avgVendorPrice: resolved?.avgVendorPrice ?? null,
+      minVendorPrice: resolved?.minVendorPrice ?? null,
+      ownerPrice: resolved?.ownerPrice ?? null,
+      effectivePrice: resolved?.effectivePrice ?? null,
       vendorListingCount: resolved?.vendorListingCount ?? 0,
       pricedListingCount: resolved?.pricedListingCount ?? 0,
       priceSource,
