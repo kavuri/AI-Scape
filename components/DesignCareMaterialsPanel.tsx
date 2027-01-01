@@ -133,7 +133,7 @@ export function DesignCareMaterialsPanel({
   return (
     <section
       aria-label="Recommended plant health and care materials to buy"
-      className="border-t border-[#ECE7DD] bg-[#FAF8F4] px-4 py-5 sm:px-5 space-y-4"
+      className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] p-4 sm:p-5 space-y-4"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1 max-w-2xl">

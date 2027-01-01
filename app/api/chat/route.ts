@@ -37,6 +37,7 @@ interface ChatRequestBody {
   activeLightCondition?: string;
   environmentConditions?: EnvironmentConditions;
   spaceDimensions?: SpaceDimensions | null;
+  requiredPlants?: string[];
 }
 
 const generateLandscapeOptionsDeclaration: FunctionDeclaration = {
@@ -127,6 +128,17 @@ export async function POST(req: Request) {
       );
     }
 
+    const requiredPlants = Array.isArray(body.requiredPlants)
+      ? Array.from(
+          new Set(
+            body.requiredPlants
+              .filter((p): p is string => typeof p === 'string')
+              .map((p) => p.trim().slice(0, 100))
+              .filter(Boolean)
+          )
+        ).slice(0, 12)
+      : [];
+
     const ai = getGeminiClient();
 
     const systemInstruction = [
@@ -144,7 +156,11 @@ export async function POST(req: Request) {
       `- Current workspace context: ${body.activeImageBase64 ? 'A space photo IS uploaded and ready for generateLandscapeOptions (9 pictorial layout options) or editBalconyImage.' : 'No photo is uploaded yet.'} Default city hint: ${body.activeCity || 'Bengaluru, India'}. Default light hint: ${body.activeLightCondition || 'medium indirect light'}.${(() => {
         const dims = sanitizeSpaceDimensions(body.spaceDimensions);
         return dims ? `\n${buildSpaceSizingPromptBlock(dims)}` : '';
-      })()}`,
+      })()}${
+        requiredPlants.length > 0
+          ? `\n- MANDATORY USER-SELECTED PLANTS: ${requiredPlants.join(', ')}. Whenever calling generateLandscapeOptions or generateDesignPlan, preserve ALL of these exact plant names in constraints/stylePreference and call generateLandscapeOptions if a space photo is uploaded.`
+          : ''
+      }`,
     ].join('\n');
 
     const recentHistory = (body.history || []).slice(-8);
@@ -342,6 +358,7 @@ export async function POST(req: Request) {
             spaceDimensions: sanitizeSpaceDimensions(body.spaceDimensions),
             constraints,
             city,
+            requiredPlants: requiredPlants.length > 0 ? requiredPlants : undefined,
           });
           const renderedCount = gallery.options.filter(
             (o) => Boolean(o.afterImageUrl)
@@ -473,6 +490,7 @@ export async function POST(req: Request) {
             imageBase64: body.activeImageBase64,
             mimeType: body.activeImageMimeType,
             additionalImages: extraImages,
+            requiredPlants: requiredPlants.length > 0 ? requiredPlants : undefined,
           });
           artifacts.push(plan);
           toolTraces.push({

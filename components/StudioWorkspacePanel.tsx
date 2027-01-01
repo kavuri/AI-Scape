@@ -16,7 +16,9 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   ExternalLink,
+  FileEdit,
   Loader2,
   LocateFixed,
   MapPin,
@@ -108,6 +110,7 @@ interface StudioWorkspacePanelProps {
   uploadedPhotos?: PersistedUploadedPhoto[];
   selectedDesigns?: PersistedSelectedDesign[];
   generatedViews?: PersistedGeneratedView[];
+  activeDraftId?: string | null;
   activeTab?: StudioPanelTab;
   panelMode?: 'site' | 'orders' | 'saved';
   envSavedToProfile?: boolean;
@@ -131,6 +134,7 @@ interface StudioWorkspacePanelProps {
   onLoadSavedDesign: (snapshot: SavedDesignSnapshot) => void;
   onDeleteSavedDesign: (id: string) => void;
   onRestoreGeneration?: (record: PersistedGenerationRecord) => void;
+  onDeleteDraft?: (generationId: string) => void;
   onReuseUploadedPhoto?: (photo: PersistedUploadedPhoto) => void;
   onDeleteUploadedPhoto?: (id: string) => void;
   onRestoreSelectedDesign?: (design: PersistedSelectedDesign) => void;
@@ -810,6 +814,7 @@ export function StudioWorkspacePanel({
   uploadedPhotos = [],
   selectedDesigns = [],
   generatedViews = [],
+  activeDraftId = null,
   activeTab = 'studio',
   panelMode,
   envSavedToProfile = false,
@@ -832,6 +837,7 @@ export function StudioWorkspacePanel({
   onLoadSavedDesign,
   onDeleteSavedDesign,
   onRestoreGeneration,
+  onDeleteDraft,
   onReuseUploadedPhoto,
   onDeleteUploadedPhoto,
   onRestoreSelectedDesign,
@@ -980,7 +986,7 @@ export function StudioWorkspacePanel({
           {resolvedMode === 'orders'
             ? `Your Orders (${workOrders.length})`
             : resolvedMode === 'saved'
-              ? `Saved Designs (${savedDesigns.length})`
+              ? `Drafts (${generationHistory.length})`
               : 'Site & Conditions'}
         </h2>
 
@@ -1464,10 +1470,160 @@ export function StudioWorkspacePanel({
             )}
           </div>
         ) : (
-          /* Saved Designs, Selected Views, Uploaded Photos & Recent Generations */
+          /* Design Drafts, Saved Designs, Selected Views & Uploaded Photos */
           <div className="space-y-4">
-            {/* Saved Designs */}
+            {/* Design Drafts (auto-saved generated landscape sessions) */}
             <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
+                  Design Drafts ({generationHistory.length})
+                </h3>
+                {generationHistory.length > 0 && (
+                  <span className="text-[11px] text-[#6B746C]">
+                    Auto-saved
+                  </span>
+                )}
+              </div>
+              {generationHistory.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#D6D0C4] bg-white p-5 text-center space-y-1.5">
+                  <FileEdit className="h-5 w-5 text-[#6B746C] mx-auto" />
+                  <p className="text-sm font-medium text-[#181C18]">
+                    No design drafts yet
+                  </p>
+                  <p className="text-xs text-[#6B746C]">
+                    Every generated landscape design is automatically saved here
+                    so you can return and keep refining anytime.
+                  </p>
+                </div>
+              ) : (
+                generationHistory.map((gen) => {
+                  const matchingViewsCount = generatedViews.filter(
+                    (v) => v.generationId === gen.id
+                  ).length;
+                  const isBooked = gen.draftStatus === 'booked';
+                  const isActive = activeDraftId === gen.id;
+                  const updatedMs = gen.updatedAtMs || gen.createdAtMs;
+                  const previewSrc = gen.afterImagePreview || gen.beforeImagePreview;
+                  return (
+                    <div
+                      key={gen.id}
+                      className={`relative rounded-2xl border bg-white overflow-hidden transition-colors ${
+                        isActive
+                          ? 'border-[#1B3B2B] ring-1 ring-[#1B3B2B]/15'
+                          : 'border-[#E4DFD4]'
+                      }`}
+                    >
+                      {previewSrc && (
+                        <div className="relative">
+                          <img
+                            src={previewSrc}
+                            alt={gen.title}
+                            className="aspect-[16/9] w-full object-cover border-b border-[#EFECE4]"
+                          />
+                          {onDeleteDraft && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteDraft(gen.id);
+                              }}
+                              aria-label={`Remove draft ${gen.title}`}
+                              title="Delete draft and all its contents"
+                              className="absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#181C18]/75 text-white shadow-sm backdrop-blur-[2px] transition-colors hover:bg-[#8C4532] cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {!previewSrc && onDeleteDraft && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteDraft(gen.id);
+                          }}
+                          aria-label={`Remove draft ${gen.title}`}
+                          title="Delete draft and all its contents"
+                          className="absolute right-2.5 top-2.5 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#F3EFE6] text-[#5B635C] transition-colors hover:bg-[#8C4532] hover:text-white cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <div className="p-3.5 space-y-2">
+                        <div className={`flex items-start justify-between gap-2 ${!previewSrc && onDeleteDraft ? 'pr-8' : ''}`}>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-[#181C18] line-clamp-1">
+                              {gen.title}
+                            </p>
+                            <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#6B746C]">
+                              <span className="truncate">
+                                {gen.city || 'Custom Site'}
+                              </span>
+                              <span>·</span>
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="h-3 w-3" />
+                                {new Date(updatedMs).toLocaleDateString()}
+                              </span>
+                              {matchingViewsCount > 0 ? (
+                                <>
+                                  <span>·</span>
+                                  <span>
+                                    {matchingViewsCount}{' '}
+                                    {matchingViewsCount === 1 ? 'view' : 'views'}
+                                  </span>
+                                </>
+                              ) : gen.optionCount > 0 ? (
+                                <>
+                                  <span>·</span>
+                                  <span>{gen.optionCount} options</span>
+                                </>
+                              ) : null}
+                            </p>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                              isBooked
+                                ? 'bg-[#EBF2ED] text-[#1B3B2B]'
+                                : isActive
+                                  ? 'bg-[#1B3B2B] text-white'
+                                  : 'bg-[#F3EFE6] text-[#6E5C3E]'
+                            }`}
+                          >
+                            {isBooked ? 'Booked' : isActive ? 'Active' : 'Draft'}
+                          </span>
+                        </div>
+                        {gen.prompt && (
+                          <p className="text-[11px] text-[#4E574F] line-clamp-2">
+                            “{gen.prompt}”
+                          </p>
+                        )}
+                        {onRestoreGeneration && (
+                          <div className="pt-0.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={isActive ? 'subtle' : 'primary'}
+                              className="w-full text-xs"
+                              onClick={() => onRestoreGeneration(gen)}
+                            >
+                              {isBooked
+                                ? 'Open Design'
+                                : matchingViewsCount > 0
+                                  ? 'Continue Draft'
+                                  : 'Resume Prompt'}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Saved Designs */}
+            <div className="pt-3 space-y-2.5 border-t border-[#E8E3D9]">
               <h3 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
                 Saved Designs ({savedDesigns.length})
               </h3>
@@ -1687,67 +1843,6 @@ export function StudioWorkspacePanel({
               </div>
             )}
 
-            {/* Persisted Recent Generations History */}
-            {generationHistory.length > 0 && (
-              <div className="pt-3 space-y-2.5 border-t border-[#E8E3D9]">
-                <h3 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
-                  Generated Sessions ({generationHistory.length})
-                </h3>
-                {generationHistory.map((gen) => {
-                  const matchingViewsCount = generatedViews.filter(
-                    (v) => v.generationId === gen.id
-                  ).length;
-                  return (
-                    <div
-                      key={gen.id}
-                      className="rounded-2xl border border-[#E4DFD4] bg-white overflow-hidden"
-                    >
-                      {(gen.afterImagePreview || gen.beforeImagePreview) && (
-                        <img
-                          src={gen.afterImagePreview || gen.beforeImagePreview}
-                          alt={gen.title}
-                          className="aspect-[16/9] w-full object-cover border-b border-[#EFECE4]"
-                        />
-                      )}
-                      <div className="p-3.5 space-y-2">
-                        <div>
-                          <p className="text-sm font-semibold text-[#181C18] line-clamp-1">
-                            {gen.title}
-                          </p>
-                          <p className="text-[11px] text-[#6B746C]">
-                            {gen.city || 'Custom Site'} ·{' '}
-                            {new Date(gen.createdAtMs).toLocaleDateString()}
-                            {matchingViewsCount > 0
-                              ? ` · ${matchingViewsCount} saved views`
-                              : gen.optionCount > 0
-                                ? ` · ${gen.optionCount} options`
-                                : ''}
-                          </p>
-                        </div>
-                        {gen.prompt && (
-                          <p className="text-[11px] text-[#4E574F] line-clamp-2">
-                            “{gen.prompt}”
-                          </p>
-                        )}
-                        {onRestoreGeneration && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="subtle"
-                            className="w-full text-xs"
-                            onClick={() => onRestoreGeneration(gen)}
-                          >
-                            {matchingViewsCount > 0
-                              ? `Open ${matchingViewsCount} Generated Views`
-                              : 'Reuse Prompt & Space'}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
           </div>
         )}
       </div>

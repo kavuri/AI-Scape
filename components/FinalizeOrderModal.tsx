@@ -155,19 +155,8 @@ export function FinalizeOrderModal({
       : []
   );
 
-  // Partner selection
+  // Default gardening partner assigned automatically upon booking
   const defaultPartner = `AI Scape Certified Gardening Company — ${city}`;
-  const partnerOptions = useMemo(() => {
-    const list = [defaultPartner];
-    for (const nursery of verifiedNurseries.slice(0, 4)) {
-      const label = `${nursery.name}${nursery.rating ? ` (${nursery.rating}★)` : ''}`;
-      if (!list.includes(label)) list.push(label);
-    }
-    return list;
-  }, [defaultPartner, verifiedNurseries]);
-
-  const [selectedPartner, setSelectedPartner] = useState(defaultPartner);
-  const [customPartnerName, setCustomPartnerName] = useState('');
 
   // Customer contact & live available slot state
   const [customerName, setCustomerName] = useState(defaultCustomerName);
@@ -400,10 +389,7 @@ export function FinalizeOrderModal({
     setSubmitting(true);
     setFormError(null);
 
-    const finalPartner =
-      selectedPartner === '__custom__'
-        ? customPartnerName.trim() || defaultPartner
-        : selectedPartner;
+    const finalPartner = defaultPartner;
 
     try {
       const res = await fetch('/api/work-orders', {
@@ -805,61 +791,6 @@ export function FinalizeOrderModal({
                       </div>
                     </div>
                   ))}
-                </div>
-              </div>
-
-              {/* Gardening Partner */}
-              <div className="rounded-2xl border border-[#E4DFD4] bg-white p-4 space-y-2.5">
-                <label className="flex items-center gap-1.5 text-xs font-semibold text-[#181C18]">
-                  <Building2 className="h-3.5 w-3.5 text-[#C25E3A]" />
-                  Assign Gardener or Gardening Company
-                </label>
-                <div className="space-y-1.5">
-                  {partnerOptions.map((partner) => (
-                    <label
-                      key={partner}
-                      className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs cursor-pointer transition-colors ${
-                        selectedPartner === partner
-                          ? 'border-[#1B3B2B] bg-[#F5F9F6] text-[#181C18]'
-                          : 'border-[#E6E0D5] bg-[#FAF8F4] text-[#4A534B] hover:border-[#C7C0B2]'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="gardenerPartner"
-                        checked={selectedPartner === partner}
-                        onChange={() => setSelectedPartner(partner)}
-                        className="accent-[#1B3B2B]"
-                      />
-                      <span className="font-medium">{partner}</span>
-                    </label>
-                  ))}
-                  <label
-                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs cursor-pointer transition-colors ${
-                      selectedPartner === '__custom__'
-                        ? 'border-[#1B3B2B] bg-[#F5F9F6] text-[#181C18]'
-                        : 'border-[#E6E0D5] bg-[#FAF8F4] text-[#4A534B] hover:border-[#C7C0B2]'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="gardenerPartner"
-                      checked={selectedPartner === '__custom__'}
-                      onChange={() => setSelectedPartner('__custom__')}
-                      className="accent-[#1B3B2B]"
-                    />
-                    <span className="font-medium">
-                      Specify my preferred local gardener / nursery
-                    </span>
-                  </label>
-                  {selectedPartner === '__custom__' && (
-                    <Input
-                      value={customPartnerName}
-                      onChange={(e) => setCustomPartnerName(e.target.value)}
-                      placeholder="Enter gardening company or nursery name"
-                      className="h-9 text-xs mt-1.5"
-                    />
-                  )}
                 </div>
               </div>
 
@@ -1280,16 +1211,6 @@ export function FinalizeOrderModal({
                   <Download className="h-3.5 w-3.5" />
                   Download
                 </Button>
-                {onLeaveFeedback && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => onLeaveFeedback(dispatchedOrder)}
-                  >
-                    Leave Feedback
-                  </Button>
-                )}
               </div>
               <Button type="button" size="sm" variant="primary" onClick={onClose}>
                 Done

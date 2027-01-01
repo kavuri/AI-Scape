@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Award,
   Check,
@@ -19,8 +20,8 @@ import {
   PawPrint,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
-  SlidersHorizontal,
   Sparkles,
   Sprout,
   Sun,
@@ -30,6 +31,8 @@ import {
   Wand2,
   Waves,
   Wind,
+  X,
+  ZoomIn,
 } from 'lucide-react';
 import type {
   EnvironmentConditions,
@@ -75,6 +78,7 @@ export interface MatchedSpeciesCard {
   matchesHumidity?: boolean;
   matchesDifficulty?: boolean;
   hasClimateConflict?: boolean;
+  sampleImageUrl?: string | null;
 }
 
 interface PlantMatchMeta {
@@ -762,14 +766,17 @@ interface DesignPlantPickerProps {
   selectedPlantIds: string[];
   /** Optional active chosen design label so button copy reflects live insertion. */
   focusedDesignLabel?: string | null;
+  /** Layout mode: 'grid' for below gallery, 'sidebar' for side-by-side next to design photo. */
+  layout?: 'grid' | 'sidebar';
   onTogglePlant: (species: MatchedSpeciesCard) => void;
   onApplySelectedToDesign?: (selectedSpecies: MatchedSpeciesCard[]) => void;
+  onClearSelected?: () => void;
 }
 
 /**
  * Shown AFTER the user uploads a photo and views the generated designs.
  * Pulls matching species from Cloud SQL for the active environmental conditions
- * and lets the user filter by plant kind and choose the exact plants they want.
+ * and lets the user filter, search, and choose plants without scrolling off-screen.
  */
 export function DesignPlantPicker({
   conditions,
@@ -777,25 +784,77 @@ export function DesignPlantPicker({
   city,
   selectedPlantIds,
   focusedDesignLabel,
+  layout = 'grid',
   onTogglePlant,
   onApplySelectedToDesign,
+  onClearSelected,
 }: DesignPlantPickerProps) {
   const [species, setSpecies] = useState<MatchedSpeciesCard[]>([]);
   const [matchMeta, setMatchMeta] = useState<PlantMatchMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeKind, setActiveKind] = useState<PlantKindFilter>('all');
-  const [showAll, setShowAll] = useState(false);
-  const [showRefineControls, setShowRefineControls] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showSelectedOnly, setShowSelectedOnly] = useState(false);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [hoveredPreview, setHoveredPreview] = useState<{
+    species: MatchedSpeciesCard;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [inspectedPlant, setInspectedPlant] = useState<MatchedSpeciesCard | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
 
+  useEffect(() => {
+    if (!hoveredPreview) return;
+    const clear = () => setHoveredPreview(null);
+    window.addEventListener('scroll', clear, { passive: true, capture: true });
+    window.addEventListener('resize', clear, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', clear, true);
+      window.removeEventListener('resize', clear);
+    };
+  }, [hoveredPreview]);
+
+  useEffect(() => {
+    if (!inspectedPlant) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setInspectedPlant(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [inspectedPlant]);
+
+  const openHoverPreview = (
+    speciesCard: MatchedSpeciesCard,
+    el: HTMLElement
+  ) => {
+    if (
+      typeof window === 'undefined' ||
+      !window.matchMedia('(hover: hover) and (pointer: fine)').matches
+    ) {
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const cardWidth = 312;
+    const estimatedHeight = 420;
+    const margin = 12;
+    const fitsRight = rect.right + margin + cardWidth <= window.innerWidth - margin;
+    const left = fitsRight
+      ? rect.right + margin
+      : Math.max(margin, rect.left - cardWidth - margin);
+    const maxTop = Math.max(margin, window.innerHeight - estimatedHeight - margin);
+    const top = Math.min(Math.max(margin, rect.top - 16), maxTop);
+    setHoveredPreview({ species: speciesCard, top, left });
+  };
+
   const handleResetConditions = () => {
     setActiveKind('all');
-    setShowAll(false);
+    setSearchQuery('');
+    setShowSelectedOnly(false);
     setError(null);
-    setShowRefineControls(false);
     setResetNotice('Conditions reset to Bright Indirect — showing all compatible plants.');
     if (onChangeConditions) {
       onChangeConditions(DEFAULT_ENVIRONMENT_CONDITIONS);
@@ -888,139 +947,203 @@ export function DesignPlantPicker({
   }, [species]);
 
   const filteredSpecies = useMemo(() => {
-    if (activeKind === 'all') return species;
-    return species.filter((sp) => classifyPlantKind(sp).includes(activeKind));
-  }, [species, activeKind]);
-
-  const visibleSpecies = showAll ? filteredSpecies : filteredSpecies.slice(0, 6);
+    const q = searchQuery.trim().toLowerCase();
+    const matched = species.filter((sp) => {
+      if (showSelectedOnly && !selectedPlantIds.includes(sp.speciesId)) {
+        return false;
+      }
+      if (activeKind !== 'all' && !classifyPlantKind(sp).includes(activeKind)) {
+        return false;
+      }
+      if (q) {
+        const hay = [
+          sp.commonName,
+          sp.careGuide?.botanicalName || '',
+          ...sp.aliases,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (selectedPlantIds.length === 0) return matched;
+    const selectedSet = new Set(selectedPlantIds);
+    return [...matched].sort((a, b) => {
+      const aSel = selectedSet.has(a.speciesId) ? 0 : 1;
+      const bSel = selectedSet.has(b.speciesId) ? 0 : 1;
+      return aSel - bSel;
+    });
+  }, [species, activeKind, searchQuery, showSelectedOnly, selectedPlantIds]);
 
   const selectedSpeciesObjects = useMemo(
     () => species.filter((sp) => selectedPlantIds.includes(sp.speciesId)),
     [species, selectedPlantIds]
   );
 
+  const isSidebar = layout === 'sidebar';
+
   return (
     <section
       ref={sectionRef}
       aria-label="Choose plants suited to your environmental conditions"
-      className="border-t border-[#E6E0D5] bg-white px-5 py-5 space-y-4"
+      className={
+        isSidebar
+          ? 'flex h-full flex-col bg-white p-3.5 sm:p-4 space-y-3'
+          : 'border-t border-[#E6E0D5] bg-white px-4 py-4 sm:px-5 sm:py-5 space-y-3.5'
+      }
     >
       {/* Header Row */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
+      <div className="flex flex-wrap items-start justify-between gap-2.5">
+        <div className="space-y-0.5 min-w-0">
           <div className="flex items-center gap-2 text-xs font-semibold text-[#1B3B2B]">
-            <Sprout className="h-4 w-4 text-[#1B3B2B]" />
-            <span>Select the Kind of Plants You Want</span>
+            <Sprout className="h-4 w-4 shrink-0 text-[#1B3B2B]" />
+            <span>
+              {isSidebar ? 'Add or Pin Plants' : 'Select the Kind of Plants You Want'}
+            </span>
           </div>
-          <p className="text-xs text-[#5B635C]">
+          <p className="text-[11px] leading-relaxed text-[#5B635C]">
             {focusedDesignLabel
-              ? `Matched to your ${city} environmental conditions — click any plant to include or swap it in ${focusedDesignLabel}. Care materials update automatically.`
-              : `Matched to your ${city} environmental conditions — pick the kinds of plants you love, then click any design above or redesign with your selection.`}
+              ? 'Tap plants to pin them onto your photo — drag to arrange, then click Generate Realistic Preview.'
+              : `Pick plants for your ${city} conditions, then click Redesign below to generate matching layouts.`}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {onChangeConditions && (
-            <button
-              type="button"
-              onClick={() => setShowRefineControls((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D7D1C4] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#2A302A] hover:border-[#1B3B2B] hover:text-[#1B3B2B] transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              {showRefineControls ? 'Hide Conditions' : 'Adjust Conditions'}
-            </button>
-          )}
-          {onApplySelectedToDesign && selectedSpeciesObjects.length > 0 && (
+        {onApplySelectedToDesign && selectedSpeciesObjects.length > 0 && (
+          <div className="flex items-center gap-2 shrink-0">
+            {onClearSelected && (
+              <button
+                type="button"
+                onClick={onClearSelected}
+                className="text-[11px] font-medium text-[#5B635C] hover:text-[#181C18] hover:underline cursor-pointer whitespace-nowrap"
+              >
+                Clear
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onApplySelectedToDesign(selectedSpeciesObjects)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#244E39] transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#1B3B2B] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#244E39] transition-colors cursor-pointer whitespace-nowrap shadow-xs"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Redesign with {selectedSpeciesObjects.length} Selected{' '}
+              Redesign with {selectedSpeciesObjects.length}{' '}
               {selectedSpeciesObjects.length === 1 ? 'Plant' : 'Plants'}
             </button>
-          )}
-        </div>
-      </div>
-
-      {/* Active Environmental Conditions (Icons + Text) */}
-      <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] px-3.5 py-2.5 space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <EnvironmentConditionsStrip conditions={conditions} city={city} />
-          <span className="font-mono-tabular text-[11px] text-[#6B746C] whitespace-nowrap">
-            {loading ? 'Loading…' : `${filteredSpecies.length} species shown`}
-            {selectedPlantIds.length > 0 && ` · ${selectedPlantIds.length} selected`}
-          </span>
-        </div>
-        {!loading && matchMeta && matchMeta.exactCount === 0 && matchMeta.totalMatched > 0 && (
-          <p className="text-[11px] text-[#5B635C]">
-            Showing closest{' '}
-            {conditions.petSafeOnly ? 'pet-safe ' : ''}
-            climate-compatible plants for {getLightLabel(conditions.lightCondition)}
-            {matchMeta.relaxedFilters.length > 0
-              ? ` (broadened ${matchMeta.relaxedFilters.join(', ')} preference to include thriving alternatives)`
-              : ''}
-            .
-          </p>
+          </div>
         )}
       </div>
 
-      {/* Optional Expandable Environmental Controls */}
-      {showRefineControls && onChangeConditions && (
-        <div className="rounded-xl border border-[#E4DFD4] bg-[#FAF8F4] p-4">
-          <EnvironmentalControlsGrid
-            conditions={conditions}
-            onChange={onChangeConditions}
-          />
+      {/* Active Environmental Conditions (compact in sidebar mode) */}
+      {!isSidebar && (
+        <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] px-3.5 py-2 space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <EnvironmentConditionsStrip conditions={conditions} city={city} />
+            <span className="font-mono-tabular text-[11px] text-[#6B746C] whitespace-nowrap">
+              {loading ? 'Loading…' : `${filteredSpecies.length} shown`}
+              {selectedPlantIds.length > 0 && ` · ${selectedPlantIds.length} selected`}
+            </span>
+          </div>
+          {!loading && matchMeta && matchMeta.exactCount === 0 && matchMeta.totalMatched > 0 && (
+            <p className="text-[11px] text-[#5B635C]">
+              Showing closest{' '}
+              {conditions.petSafeOnly ? 'pet-safe ' : ''}
+              climate-compatible plants for {getLightLabel(conditions.lightCondition)}
+              {matchMeta.relaxedFilters.length > 0
+                ? ` (broadened ${matchMeta.relaxedFilters.join(', ')} preference)`
+                : ''}
+              .
+            </p>
+          )}
         </div>
       )}
 
-      {/* Plant Kind Filter Bar (Icons + Text, clean hairline tabs) */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-[#EFECE4] pb-3">
-        {PLANT_KIND_OPTIONS.map((kind) => {
-          const Icon = kind.Icon;
-          const count = kindCounts[kind.id];
-          const active = activeKind === kind.id;
-          return (
+      {/* Search + Plant Kind Filter Bar */}
+      <div className="space-y-2 border-b border-[#EFECE4] pb-2.5">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B746C]" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search plants (e.g. monstera, tulsi, palm)..."
+            aria-label="Search matching plants"
+            className="w-full rounded-lg border border-[#DDD7CB] bg-[#FAF8F4] py-2 pl-8 pr-8 text-xs text-[#181C18] placeholder:text-[#7A827A] focus:border-[#1B3B2B] focus:bg-white focus:outline-none"
+          />
+          {searchQuery && (
             <button
-              key={kind.id}
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear plant search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#6B746C] hover:text-[#181C18] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {selectedPlantIds.length > 0 && (
+            <button
               type="button"
               onClick={() => {
-                setActiveKind(kind.id);
-                setShowAll(false);
+                setShowSelectedOnly((prev) => !prev);
+                setActiveKind('all');
               }}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                active
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                showSelectedOnly
                   ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
-                  : 'border-[#E4DFD4] bg-[#FAF8F4] text-[#434B44] hover:border-[#1B3B2B]/50 hover:text-[#181C18]'
+                  : 'border-[#B8CEBF] bg-[#EEF5F0] text-[#1B3B2B] hover:bg-[#E2EFE6]'
               }`}
             >
-              <Icon
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  active ? 'text-[#F3E6D0]' : 'text-[#216342]'
-                }`}
-              />
-              <span>{kind.label}</span>
-              <span
-                className={`font-mono-tabular text-[11px] ${
-                  active ? 'text-white/75' : 'text-[#6B746C]'
+              <Check className="h-3 w-3 shrink-0" />
+              <span>Selected</span>
+              <span className="font-mono-tabular">({selectedPlantIds.length})</span>
+            </button>
+          )}
+          {PLANT_KIND_OPTIONS.map((kind) => {
+            const Icon = kind.Icon;
+            const count = kindCounts[kind.id];
+            const active = !showSelectedOnly && activeKind === kind.id;
+            return (
+              <button
+                key={kind.id}
+                type="button"
+                onClick={() => {
+                  setShowSelectedOnly(false);
+                  setActiveKind(kind.id);
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
+                    : 'border-[#E4DFD4] bg-[#FAF8F4] text-[#434B44] hover:border-[#1B3B2B]/50 hover:text-[#181C18]'
                 }`}
               >
-                ({count})
-              </span>
-            </button>
-          );
-        })}
+                <Icon
+                  className={`h-3 w-3 shrink-0 ${
+                    active ? 'text-[#F3E6D0]' : 'text-[#216342]'
+                  }`}
+                />
+                <span>{kind.label}</span>
+                <span
+                  className={`font-mono-tabular ${
+                    active ? 'text-white/75' : 'text-[#6B746C]'
+                  }`}
+                >
+                  ({count})
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {resetNotice && !loading && (
-        <p className="text-xs text-[#1B3B2B] bg-[#EEF4F0] rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+        <p className="text-[11px] text-[#1B3B2B] bg-[#EEF4F0] rounded-lg px-3 py-1.5 flex items-center justify-between gap-2">
           <span>{resetNotice}</span>
           <button
             type="button"
             onClick={() => setResetNotice(null)}
-            className="text-[11px] font-semibold text-[#1B3B2B] hover:underline cursor-pointer shrink-0"
+            className="font-semibold text-[#1B3B2B] hover:underline cursor-pointer shrink-0"
           >
             Dismiss
           </button>
@@ -1043,21 +1166,26 @@ export function DesignPlantPicker({
       ) : filteredSpecies.length === 0 ? (
         <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] px-4 py-5 text-center space-y-2">
           <p className="text-xs font-medium text-[#2A302A]">
-            {activeKind !== 'all'
-              ? `No ${PLANT_KIND_OPTIONS.find((k) => k.id === activeKind)?.label.toLowerCase() ?? 'matching'} plants in this ${getLightLabel(conditions.lightCondition).toLowerCase()} selection.`
-              : 'No plants matched the active conditions.'}
+            {searchQuery.trim()
+              ? `No plants matched "${searchQuery.trim()}".`
+              : showSelectedOnly
+                ? 'No plants selected yet.'
+                : activeKind !== 'all'
+                  ? `No ${PLANT_KIND_OPTIONS.find((k) => k.id === activeKind)?.label.toLowerCase() ?? 'matching'} plants in this ${getLightLabel(conditions.lightCondition).toLowerCase()} selection.`
+                  : 'No plants matched the active conditions.'}
           </p>
-          <div className="flex items-center justify-center gap-3">
-            {activeKind !== 'all' && (
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {(searchQuery.trim() || showSelectedOnly || activeKind !== 'all') && (
               <button
                 type="button"
                 onClick={() => {
+                  setSearchQuery('');
+                  setShowSelectedOnly(false);
                   setActiveKind('all');
-                  setShowAll(false);
                 }}
                 className="text-xs font-semibold text-[#1B3B2B] hover:underline cursor-pointer"
               >
-                Show all plant kinds ({kindCounts.all})
+                Show all plants ({kindCounts.all})
               </button>
             )}
             <button
@@ -1069,34 +1197,175 @@ export function DesignPlantPicker({
             </button>
           </div>
         </div>
+      ) : isSidebar ? (
+        <div className="max-h-[360px] lg:max-h-[460px] overflow-y-auto pr-1 divide-y divide-[#EFECE4]">
+          {filteredSpecies.map((sp) => {
+            const isSelected = selectedPlantIds.includes(sp.speciesId);
+            const primaryLight = sp.lightNeeds[0] || 'bright_indirect';
+            const displayPrice =
+              sp.effectivePrice && sp.effectivePrice > 0
+                ? Math.round(sp.effectivePrice)
+                : sp.minVendorPrice && sp.minVendorPrice > 0
+                  ? Math.round(sp.minVendorPrice)
+                  : null;
+            return (
+              <article
+                key={sp.speciesId}
+                onMouseEnter={(e) => openHoverPreview(sp, e.currentTarget)}
+                onMouseLeave={() =>
+                  setHoveredPreview((prev) =>
+                    prev?.species.speciesId === sp.speciesId ? null : prev
+                  )
+                }
+                className={`flex items-center justify-between gap-2.5 py-2.5 px-2 transition-colors rounded-lg ${
+                  isSelected ? 'bg-[#F3F8F4]' : 'hover:bg-[#FAF8F4]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHoveredPreview(null);
+                    setInspectedPlant(sp);
+                  }}
+                  aria-label={`View zoomed photo and details for ${sp.commonName}`}
+                  className="group/thumb flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                >
+                  <div className="relative h-11 w-11 shrink-0">
+                    {sp.sampleImageUrl && !failedImages[sp.speciesId] ? (
+                      <img
+                        src={sp.sampleImageUrl}
+                        alt={sp.commonName}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setFailedImages((prev) => ({
+                            ...prev,
+                            [sp.speciesId]: true,
+                          }))
+                        }
+                        className="h-11 w-11 rounded-lg border border-[#E4DFD4] bg-[#F2EFE8] object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#E4DFD4] bg-[#EEF3EF] text-[#1B3B2B]">
+                        <Sprout className="h-4 w-4" />
+                      </div>
+                    )}
+                    <span className="absolute -bottom-0.5 -right-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full border border-white bg-[#1B3B2B] text-white">
+                      <ZoomIn className="h-2.5 w-2.5" />
+                    </span>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-[#181C18] truncate group-hover/thumb:text-[#1B3B2B]">
+                      {sp.commonName}
+                    </p>
+                    <p className="text-[11px] text-[#5B635C] truncate">
+                      {formatLightTag(primaryLight)} · {formatWaterLabel(sp.waterFrequency)}
+                      {sp.petSafe === true ? ' · Pet safe' : ''}
+                    </p>
+                    {displayPrice !== null && (
+                      <p className="font-mono-tabular text-[11px] font-medium text-[#1B3B2B]">
+                        ₹{displayPrice}
+                        <span className="text-[#6B746C] font-normal">
+                          {' '}
+                          {sp.effectivePriceSource === 'owner_override' ? 'set' : 'min'}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onTogglePlant(sp)}
+                  className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isSelected
+                      ? 'bg-[#1B3B2B] text-white hover:bg-[#244E39]'
+                      : 'border border-[#D7D1C4] bg-white text-[#2A302A] hover:border-[#1B3B2B] hover:text-[#1B3B2B]'
+                  }`}
+                >
+                  {isSelected ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      Added
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-3.5 w-3.5" />
+                      Pin
+                    </>
+                  )}
+                </button>
+              </article>
+            );
+          })}
+        </div>
       ) : (
-        <>
+        <div className="max-h-[420px] overflow-y-auto pr-1">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {visibleSpecies.map((sp) => {
+            {filteredSpecies.map((sp) => {
               const isSelected = selectedPlantIds.includes(sp.speciesId);
               const primaryLight = sp.lightNeeds[0] || 'bright_indirect';
               const PrimaryLightIcon = getLightIcon(primaryLight.replace(/_/g, ' '));
               return (
                 <article
                   key={sp.speciesId}
-                  className={`flex flex-col justify-between rounded-xl border p-3.5 transition-colors ${
+                  onMouseEnter={(e) => openHoverPreview(sp, e.currentTarget)}
+                  onMouseLeave={() =>
+                    setHoveredPreview((prev) =>
+                      prev?.species.speciesId === sp.speciesId ? null : prev
+                    )
+                  }
+                  className={`flex flex-col justify-between rounded-xl border p-3 transition-colors ${
                     isSelected
                       ? 'border-[#1B3B2B] bg-[#F5F9F6]'
                       : 'border-[#E6E0D5] bg-[#FCFBF8] hover:border-[#C8C1B2]'
                   }`}
                 >
-                  <div className="space-y-2.5">
+                  <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h5 className="text-sm font-semibold text-[#181C18] leading-snug truncate">
-                          {sp.commonName}
-                        </h5>
-                        {sp.careGuide?.botanicalName && (
-                          <p className="text-[11px] italic text-[#636C64] truncate">
-                            {sp.careGuide.botanicalName}
-                          </p>
-                        )}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHoveredPreview(null);
+                          setInspectedPlant(sp);
+                        }}
+                        aria-label={`View zoomed photo and details for ${sp.commonName}`}
+                        className="group/thumb flex items-start gap-2.5 min-w-0 text-left cursor-pointer"
+                      >
+                        <div className="relative h-12 w-12 shrink-0">
+                          {sp.sampleImageUrl && !failedImages[sp.speciesId] ? (
+                            <img
+                              src={sp.sampleImageUrl}
+                              alt={sp.commonName}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedImages((prev) => ({
+                                  ...prev,
+                                  [sp.speciesId]: true,
+                                }))
+                              }
+                              className="h-12 w-12 rounded-lg border border-[#E4DFD4] bg-[#F2EFE8] object-cover transition-transform duration-200 group-hover/thumb:scale-[1.04]"
+                            />
+                          ) : (
+                            <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-[#E4DFD4] bg-[#EEF3EF] text-[#1B3B2B]">
+                              <Sprout className="h-5 w-5" />
+                            </div>
+                          )}
+                          <span className="absolute -bottom-1 -right-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-white bg-[#1B3B2B] text-white shadow-xs">
+                            <ZoomIn className="h-2.5 w-2.5" />
+                          </span>
+                        </div>
+                        <div className="min-w-0 pt-0.5">
+                          <h5 className="text-sm font-semibold text-[#181C18] leading-snug truncate group-hover/thumb:text-[#1B3B2B] group-hover/thumb:underline underline-offset-2">
+                            {sp.commonName}
+                          </h5>
+                          {sp.careGuide?.botanicalName && (
+                            <p className="text-[11px] italic text-[#636C64] truncate">
+                              {sp.careGuide.botanicalName}
+                            </p>
+                          )}
+                        </div>
+                      </button>
                       <div className="text-right shrink-0">
                         {sp.effectivePrice !== null &&
                         sp.effectivePrice !== undefined &&
@@ -1123,89 +1392,35 @@ export function DesignPlantPicker({
                             {sp.vendorListingCount.toLocaleString('en-IN')} listings
                           </p>
                         )}
-                        {sp.matchLevel && (
-                          <p
-                            className={`text-[10px] font-medium ${
-                              sp.matchLevel === 'exact'
-                                ? 'text-[#216342]'
-                                : sp.matchLevel === 'close'
-                                  ? 'text-[#5A635B]'
-                                  : 'text-[#8C6D46]'
-                            }`}
-                          >
-                            {sp.matchLevel === 'exact'
-                              ? 'Exact match'
-                              : sp.matchLevel === 'close'
-                                ? 'Close fit'
-                                : 'Alternative'}
-                          </p>
-                        )}
                       </div>
                     </div>
 
-                    {/* Clean Icon + Text Environmental Indicators */}
-                    <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[11px] text-[#4A534B] pt-1.5 border-t border-[#EFECE4]">
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        <PrimaryLightIcon className="h-3.5 w-3.5 shrink-0 text-[#C25E3A]" />
-                        <span className="truncate">{formatLightTag(primaryLight)}</span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#4A534B] pt-1 border-t border-[#EFECE4]">
+                      <span className="inline-flex items-center gap-1">
+                        <PrimaryLightIcon className="h-3 w-3 shrink-0 text-[#C25E3A]" />
+                        {formatLightTag(primaryLight)}
                       </span>
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        <Droplets className="h-3.5 w-3.5 shrink-0 text-[#256D85]" />
-                        <span className="truncate">{formatWaterLabel(sp.waterFrequency)}</span>
+                      <span className="inline-flex items-center gap-1">
+                        <Droplets className="h-3 w-3 shrink-0 text-[#256D85]" />
+                        {formatWaterLabel(sp.waterFrequency)}
                       </span>
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        <Sprout className="h-3.5 w-3.5 shrink-0 text-[#216342]" />
-                        <span className="truncate">{formatDifficultyLabel(sp.difficulty)}</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        {sp.petSafe === true ? (
-                          <>
-                            <PawPrint className="h-3.5 w-3.5 shrink-0 text-[#1B3B2B]" />
-                            <span className="truncate text-[#1B3B2B] font-medium">Pet Safe</span>
-                          </>
-                        ) : sp.petSafe === false ? (
-                          <>
-                            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#9A4B35]" />
-                            <span className="truncate text-[#9A4B35]">Keep from pets</span>
-                          </>
-                        ) : (
-                          <>
-                            <Wind className="h-3.5 w-3.5 shrink-0 text-[#4E6B5E]" />
-                            <span className="truncate">{formatHumidityLabel(sp.humidityNeed)}</span>
-                          </>
-                        )}
-                      </span>
+                      {sp.petSafe === true && (
+                        <span className="inline-flex items-center gap-1 text-[#1B3B2B] font-medium">
+                          <PawPrint className="h-3 w-3 shrink-0" />
+                          Pet Safe
+                        </span>
+                      )}
                     </div>
-
-                    {sp.careGuide?.indianClimateNotes && (
-                      <p className="text-[11px] leading-relaxed text-[#5B635C] line-clamp-2">
-                        {sp.careGuide.indianClimateNotes}
-                      </p>
-                    )}
                   </div>
 
-                  <div className="mt-3 pt-2.5 border-t border-[#EFECE4] flex items-center justify-between gap-2">
+                  <div className="mt-2.5 pt-2 border-t border-[#EFECE4] flex items-center justify-between gap-2">
                     <span className="text-[11px] text-[#6B746C] truncate">
-                      {sp.recommendedSupplyTags
-                        .filter((t) =>
-                          [
-                            'cocopeat',
-                            'vermicompost',
-                            'coarse_sand',
-                            'perlite',
-                            'neem_oil',
-                            'neem_khali',
-                            'bone_meal',
-                          ].includes(t)
-                        )
-                        .slice(0, 2)
-                        .map((t) => t.replace(/_/g, ' '))
-                        .join(' · ') || 'Potting mix'}
+                      {formatDifficultyLabel(sp.difficulty)}
                     </span>
                     <button
                       type="button"
                       onClick={() => onTogglePlant(sp)}
-                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      className={`inline-flex min-h-[34px] items-center gap-1 rounded-md px-3 py-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                         isSelected
                           ? 'bg-[#1B3B2B] text-white'
                           : 'border border-[#D7D1C4] bg-white text-[#2A302A] hover:border-[#1B3B2B] hover:text-[#1B3B2B]'
@@ -1228,30 +1443,341 @@ export function DesignPlantPicker({
               );
             })}
           </div>
-
-          {filteredSpecies.length > 6 && (
-            <div className="flex justify-center pt-1">
-              <button
-                type="button"
-                onClick={() => setShowAll((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1B3B2B] hover:underline cursor-pointer"
-              >
-                {showAll ? (
-                  <>
-                    <ChevronUp className="h-3.5 w-3.5" />
-                    Show fewer plants
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown className="h-3.5 w-3.5" />
-                    View all {filteredSpecies.length} matching plants
-                  </>
-                )}
-              </button>
-            </div>
-          )}
-        </>
+        </div>
       )}
+
+      {/* Sticky Bottom Action Bar for Gallery Redesign Mode */}
+      {typeof document !== 'undefined' &&
+        onApplySelectedToDesign &&
+        selectedSpeciesObjects.length > 0 &&
+        createPortal(
+          <div className="fixed inset-x-0 bottom-3 z-[60] flex justify-center px-3 pointer-events-none">
+            <div className="pointer-events-auto flex w-full max-w-xl items-center justify-between gap-3 rounded-2xl border border-[#1B3B2B]/15 bg-[#1B3B2B] px-3.5 py-2.5 text-white shadow-xl">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex -space-x-2 shrink-0">
+                  {selectedSpeciesObjects.slice(0, 3).map((sp) =>
+                    sp.sampleImageUrl && !failedImages[sp.speciesId] ? (
+                      <img
+                        key={sp.speciesId}
+                        src={sp.sampleImageUrl}
+                        alt={sp.commonName}
+                        referrerPolicy="no-referrer"
+                        className="h-8 w-8 rounded-full border-2 border-[#1B3B2B] object-cover bg-[#F2EFE8]"
+                      />
+                    ) : (
+                      <span
+                        key={sp.speciesId}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#1B3B2B] bg-[#2D5A43]"
+                      >
+                        <Sprout className="h-3.5 w-3.5 text-white" />
+                      </span>
+                    )
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold leading-tight truncate">
+                    {selectedSpeciesObjects.length}{' '}
+                    {selectedSpeciesObjects.length === 1 ? 'plant' : 'plants'} selected
+                  </p>
+                  <p className="text-[11px] text-white/75 truncate">
+                    {selectedSpeciesObjects
+                      .slice(0, 2)
+                      .map((s) => s.commonName)
+                      .join(', ')}
+                    {selectedSpeciesObjects.length > 2
+                      ? ` +${selectedSpeciesObjects.length - 2}`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {onClearSelected && (
+                  <button
+                    type="button"
+                    onClick={onClearSelected}
+                    className="rounded-lg px-2 py-2 text-[11px] font-medium text-white/80 hover:text-white cursor-pointer whitespace-nowrap"
+                  >
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onApplySelectedToDesign(selectedSpeciesObjects)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white px-3.5 text-xs font-semibold text-[#1B3B2B] hover:bg-[#F3EFE6] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Redesign
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Desktop Hover Floating Zoom Preview */}
+      {typeof document !== 'undefined' &&
+        hoveredPreview &&
+        !inspectedPlant &&
+        createPortal(
+          <div
+            style={{ top: hoveredPreview.top, left: hoveredPreview.left }}
+            role="tooltip"
+            className="pointer-events-none fixed z-[70] hidden w-[312px] overflow-hidden rounded-2xl border border-[#DFD9CC] bg-white shadow-2xl md:block"
+          >
+            {(() => {
+              const sp = hoveredPreview.species;
+              const primaryLight = sp.lightNeeds[0] || 'bright_indirect';
+              const PrimaryLightIcon = getLightIcon(primaryLight.replace(/_/g, ' '));
+              return (
+                <>
+                  <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F2EFE8]">
+                    {sp.sampleImageUrl && !failedImages[sp.speciesId] ? (
+                      <img
+                        src={sp.sampleImageUrl}
+                        alt={sp.commonName}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center bg-[#EEF3EF] text-[#1B3B2B]">
+                        <Sprout className="h-12 w-12" />
+                      </div>
+                    )}
+                    {sp.petSafe === true && (
+                      <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-[#1B3B2B]/90 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs">
+                        <PawPrint className="h-3 w-3" />
+                        Pet Safe
+                      </span>
+                    )}
+                    {sp.petSafe === false && (
+                      <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-[#8C4532]/90 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs">
+                        <ShieldAlert className="h-3 w-3" />
+                        Keep from pets
+                      </span>
+                    )}
+                  </div>
+                  <div className="p-3.5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#181C18] leading-snug">
+                          {sp.commonName}
+                        </p>
+                        {sp.careGuide?.botanicalName && (
+                          <p className="text-[11px] italic text-[#636C64]">
+                            {sp.careGuide.botanicalName}
+                          </p>
+                        )}
+                      </div>
+                      {(sp.effectivePrice || sp.minVendorPrice) ? (
+                        <p className="shrink-0 font-mono-tabular text-xs font-semibold text-[#1B3B2B]">
+                          ₹{Math.round((sp.effectivePrice || sp.minVendorPrice) as number)}{' '}
+                          <span className="text-[10px] font-normal text-[#6B746C]">
+                            {sp.effectivePriceSource === 'owner_override' ? 'set' : 'min'}
+                          </span>
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 border-t border-[#EFECE4] pt-2 text-[11px] text-[#3E473F]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <PrimaryLightIcon className="h-3.5 w-3.5 shrink-0 text-[#C25E3A]" />
+                        <span className="truncate">{formatLightTag(primaryLight)}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <Droplets className="h-3.5 w-3.5 shrink-0 text-[#256D85]" />
+                        <span className="truncate">{formatWaterLabel(sp.waterFrequency)}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <Wind className="h-3.5 w-3.5 shrink-0 text-[#4E6B5E]" />
+                        <span className="truncate">{formatHumidityLabel(sp.humidityNeed)}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <Sprout className="h-3.5 w-3.5 shrink-0 text-[#216342]" />
+                        <span className="truncate">{formatDifficultyLabel(sp.difficulty)}</span>
+                      </span>
+                    </div>
+                    {sp.careGuide?.watering && (
+                      <p className="text-[11px] leading-relaxed text-[#4E574F]">
+                        <span className="font-semibold text-[#181C18]">Watering: </span>
+                        {sp.careGuide.watering}
+                      </p>
+                    )}
+                    {sp.careGuide?.soilMix && (
+                      <p className="text-[11px] leading-relaxed text-[#4E574F]">
+                        <span className="font-semibold text-[#181C18]">Soil mix: </span>
+                        {sp.careGuide.soilMix}
+                      </p>
+                    )}
+                    {sp.careGuide?.indianClimateNotes && (
+                      <p className="text-[11px] leading-relaxed text-[#5B635C]">
+                        {sp.careGuide.indianClimateNotes}
+                      </p>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
+          </div>,
+          document.body
+        )}
+
+      {/* Mobile & Click Floating Plant Zoom / Details Modal */}
+      {typeof document !== 'undefined' &&
+        inspectedPlant &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${inspectedPlant.commonName} details`}
+            onClick={() => setInspectedPlant(null)}
+            className="fixed inset-0 z-[80] flex items-end justify-center bg-[#181C18]/55 p-3 backdrop-blur-[2px] sm:items-center sm:p-6"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-h-[88vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#DFD9CC] bg-white shadow-2xl"
+            >
+              {(() => {
+                const sp = inspectedPlant;
+                const isSelected = selectedPlantIds.includes(sp.speciesId);
+                const primaryLight = sp.lightNeeds[0] || 'bright_indirect';
+                const PrimaryLightIcon = getLightIcon(primaryLight.replace(/_/g, ' '));
+                return (
+                  <>
+                    <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F2EFE8]">
+                      {sp.sampleImageUrl && !failedImages[sp.speciesId] ? (
+                        <img
+                          src={sp.sampleImageUrl}
+                          alt={sp.commonName}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-[#EEF3EF] text-[#1B3B2B]">
+                          <Sprout className="h-14 w-14" />
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setInspectedPlant(null)}
+                        aria-label="Close plant preview"
+                        className="absolute right-3 top-3 inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#181C18]/75 text-white shadow-sm backdrop-blur-xs transition-colors hover:bg-[#181C18] cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                      {sp.petSafe === true && (
+                        <span className="absolute left-3 top-3 inline-flex items-center gap-1 rounded-md bg-[#1B3B2B]/90 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
+                          <PawPrint className="h-3.5 w-3.5" />
+                          Pet Safe
+                        </span>
+                      )}
+                      {sp.petSafe === false && (
+                        <span className="absolute left-3 top-3 inline-flex items-center gap-1 rounded-md bg-[#8C4532]/90 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
+                          <ShieldAlert className="h-3.5 w-3.5" />
+                          Keep from pets
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-3.5 p-4 sm:p-5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h4 className="font-display text-xl font-medium text-[#181C18] leading-snug">
+                            {sp.commonName}
+                          </h4>
+                          {sp.careGuide?.botanicalName && (
+                            <p className="text-xs italic text-[#636C64]">
+                              {sp.careGuide.botanicalName}
+                            </p>
+                          )}
+                        </div>
+                        {(sp.effectivePrice || sp.minVendorPrice) ? (
+                          <p className="shrink-0 font-mono-tabular text-sm font-semibold text-[#1B3B2B]">
+                            ₹{Math.round((sp.effectivePrice || sp.minVendorPrice) as number)}{' '}
+                            <span className="text-[11px] font-normal text-[#6B746C]">
+                              {sp.effectivePriceSource === 'owner_override' ? 'set' : 'min'}
+                            </span>
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] p-3 text-xs text-[#384038]">
+                        <span className="inline-flex items-center gap-2">
+                          <PrimaryLightIcon className="h-4 w-4 shrink-0 text-[#C25E3A]" />
+                          <span className="truncate">{formatLightTag(primaryLight)}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-2">
+                          <Droplets className="h-4 w-4 shrink-0 text-[#256D85]" />
+                          <span className="truncate">{formatWaterLabel(sp.waterFrequency)}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-2">
+                          <Wind className="h-4 w-4 shrink-0 text-[#4E6B5E]" />
+                          <span className="truncate">{formatHumidityLabel(sp.humidityNeed)}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-2">
+                          <Sprout className="h-4 w-4 shrink-0 text-[#216342]" />
+                          <span className="truncate">{formatDifficultyLabel(sp.difficulty)}</span>
+                        </span>
+                      </div>
+
+                      <div className="space-y-2 text-xs leading-relaxed text-[#4A534B]">
+                        {sp.careGuide?.sunlight && (
+                          <p>
+                            <span className="font-semibold text-[#181C18]">Sunlight: </span>
+                            {sp.careGuide.sunlight}
+                          </p>
+                        )}
+                        {sp.careGuide?.watering && (
+                          <p>
+                            <span className="font-semibold text-[#181C18]">Watering: </span>
+                            {sp.careGuide.watering}
+                          </p>
+                        )}
+                        {sp.careGuide?.soilMix && (
+                          <p>
+                            <span className="font-semibold text-[#181C18]">Soil Mix: </span>
+                            {sp.careGuide.soilMix}
+                          </p>
+                        )}
+                        {sp.careGuide?.indianClimateNotes && (
+                          <p className="border-t border-[#F0ECE4] pt-2 text-[#5B635C]">
+                            {sp.careGuide.indianClimateNotes}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onTogglePlant(sp);
+                            setInspectedPlant(null);
+                          }}
+                          className={`inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'border border-[#D7D1C4] bg-[#F5F9F6] text-[#1B3B2B] hover:bg-[#EAEFE9]'
+                              : 'bg-[#1B3B2B] text-white hover:bg-[#244E39]'
+                          }`}
+                        >
+                          {isSelected ? (
+                            <>
+                              <Check className="h-4 w-4" />
+                              {focusedDesignLabel ? 'Remove from Design' : 'Selected'}
+                            </>
+                          ) : (
+                            <>
+                              <Plus className="h-4 w-4" />
+                              {focusedDesignLabel ? 'Add to Design' : 'Select Plant'}
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          </div>,
+          document.body
+        )}
     </section>
   );
 }

@@ -306,6 +306,17 @@ function summarizeOptions(
   });
 }
 
+function isValidPriceSource(
+  val: unknown
+): val is 'owner_override' | 'vendor_min' | 'vendor_average' | 'estimated' {
+  return (
+    val === 'owner_override' ||
+    val === 'vendor_min' ||
+    val === 'vendor_average' ||
+    val === 'estimated'
+  );
+}
+
 function sanitizeCostItems(items: CostLineItem[]): CostLineItem[] {
   return (items || []).slice(0, 40).map((item) => ({
     item: clampStr(item.item, 120, 'Item'),
@@ -316,6 +327,10 @@ function sanitizeCostItems(items: CostLineItem[]): CostLineItem[] {
     totalPrice: Math.max(0, Number(item.totalPrice) || 0),
     ...(item.notes ? { notes: clampStr(item.notes, 200) } : {}),
     ...(item.excluded ? { excluded: true } : {}),
+    ...(item.speciesId ? { speciesId: clampStr(item.speciesId, 120) } : {}),
+    ...(isValidPriceSource(item.priceSource)
+      ? { priceSource: item.priceSource }
+      : {}),
   }));
 }
 
@@ -323,6 +338,7 @@ function sanitizePlants(
   plants: LandscapeOptionItem['plants']
 ): LandscapeOptionItem['plants'] {
   return (plants || []).slice(0, 24).map((p) => ({
+    ...(p.speciesId ? { speciesId: clampStr(p.speciesId, 120) } : {}),
     name: clampStr(p.name, 100, 'Plant'),
     ...(p.botanicalName
       ? { botanicalName: clampStr(p.botanicalName, 120) }
@@ -338,6 +354,35 @@ function sanitizePlants(
       : {}),
     ...(typeof p.totalPrice === 'number'
       ? { totalPrice: Math.max(0, Number(p.totalPrice) || 0) }
+      : {}),
+    ...(typeof p.avgVendorPrice === 'number' && Number.isFinite(p.avgVendorPrice)
+      ? { avgVendorPrice: Math.max(0, p.avgVendorPrice) }
+      : {}),
+    ...(typeof p.minVendorPrice === 'number' && Number.isFinite(p.minVendorPrice)
+      ? { minVendorPrice: Math.max(0, p.minVendorPrice) }
+      : {}),
+    ...(typeof p.ownerPrice === 'number' && Number.isFinite(p.ownerPrice)
+      ? { ownerPrice: Math.max(0, p.ownerPrice) }
+      : {}),
+    ...(typeof p.effectivePrice === 'number' && Number.isFinite(p.effectivePrice)
+      ? { effectivePrice: Math.max(0, p.effectivePrice) }
+      : {}),
+    ...(typeof p.vendorListingCount === 'number' && Number.isFinite(p.vendorListingCount)
+      ? { vendorListingCount: Math.max(0, Math.floor(p.vendorListingCount)) }
+      : {}),
+    ...(typeof p.pricedListingCount === 'number' && Number.isFinite(p.pricedListingCount)
+      ? { pricedListingCount: Math.max(0, Math.floor(p.pricedListingCount)) }
+      : {}),
+    ...(isValidPriceSource(p.priceSource)
+      ? { priceSource: p.priceSource }
+      : {}),
+    ...(Array.isArray(p.recommendedSupplyTags) && p.recommendedSupplyTags.length > 0
+      ? {
+          recommendedSupplyTags: p.recommendedSupplyTags
+            .slice(0, 8)
+            .map((t) => clampStr(String(t), 48))
+            .filter(Boolean),
+        }
       : {}),
     ...(p.watering ? { watering: clampStr(p.watering, 200) } : {}),
     ...(p.fertilizer ? { fertilizer: clampStr(p.fertilizer, 200) } : {}),
@@ -722,6 +767,10 @@ export async function loadVisitorWorkspaceData(
         optionNumber: Number(d.optionNumber) || 1,
         title: String(d.title || 'Generated View'),
         styleLabel: String(d.styleLabel || ''),
+        layoutFocus:
+          typeof d.layoutFocus === 'string' && d.layoutFocus
+            ? d.layoutFocus
+            : undefined,
         tagline: typeof d.tagline === 'string' ? d.tagline : undefined,
         summary: typeof d.summary === 'string' ? d.summary : undefined,
         visualEditPrompt:
@@ -977,11 +1026,29 @@ export async function loadVisitorWorkspaceData(
           typeof d.afterImagePreview === 'string' && d.afterImagePreview
             ? d.afterImagePreview
             : undefined,
+        draftStatus: d.draftStatus === 'booked' ? 'booked' : 'draft',
+        bookedOrderId:
+          typeof d.bookedOrderId === 'string' && d.bookedOrderId
+            ? d.bookedOrderId
+            : null,
+        climateNote:
+          typeof d.climateNote === 'string' && d.climateNote
+            ? d.climateNote
+            : undefined,
+        environmentConditions: normalizeEnvConditions(d.environmentConditions),
+        spaceDimensions: sanitizeSpaceDimensions(d.spaceDimensions),
         createdAtMs: timestampToMs(d.createdAt) || Date.now(),
+        updatedAtMs:
+          timestampToMs(d.updatedAt) ||
+          (typeof d.lastModifiedAtIso === 'string'
+            ? Date.parse(d.lastModifiedAtIso) || 0
+            : 0) ||
+          timestampToMs(d.createdAt) ||
+          Date.now(),
       };
       return record;
     })
-    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+    .sort((a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs));
 
   return {
     uploadedPhotos,
@@ -1094,6 +1161,8 @@ export async function saveDesignGenerationToDb(
     assistantReply: string;
     city: string;
     lightCondition: string;
+    environmentConditions?: EnvironmentConditions | null;
+    spaceDimensions?: SpaceDimensions | null;
     artifacts: ChatArtifact[];
     uploadedImageUrl?: string | null;
   }
@@ -1153,6 +1222,25 @@ export async function saveDesignGenerationToDb(
     compressImageForFirestore(rawAfter, 180_000),
   ]);
 
+  const normalizedEnv = normalizeEnvConditions(
+    optionsArt?.environmentConditions ||
+      planArt?.environmentConditions ||
+      params.environmentConditions ||
+      null
+  );
+  const normalizedDims = sanitizeSpaceDimensions(
+    optionsArt?.spaceDimensions ||
+      planArt?.spaceDimensions ||
+      params.spaceDimensions ||
+      null
+  );
+  const climateNote = clampStr(
+    optionsArt?.climateNote || planArt?.climateNote || '',
+    600
+  );
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+
   const payload = {
     id: docId,
     visitorId,
@@ -1170,6 +1258,11 @@ export async function saveDesignGenerationToDb(
     optionsSummary,
     beforeImagePreview,
     afterImagePreview,
+    draftStatus: 'draft' as const,
+    climateNote,
+    environmentConditions: normalizedEnv,
+    spaceDimensions: normalizedDims,
+    lastModifiedAtIso: nowIso,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -1195,7 +1288,13 @@ export async function saveDesignGenerationToDb(
     optionsSummary,
     beforeImagePreview: beforeImagePreview || undefined,
     afterImagePreview: afterImagePreview || undefined,
-    createdAtMs: Date.now(),
+    draftStatus: 'draft',
+    bookedOrderId: null,
+    climateNote: climateNote || undefined,
+    environmentConditions: normalizedEnv,
+    spaceDimensions: normalizedDims,
+    createdAtMs: nowMs,
+    updatedAtMs: nowMs,
   };
 }
 
@@ -1261,6 +1360,7 @@ export async function saveGeneratedViewsToDb(
           optionNumber: optionNum,
           title: clampStr(opt.title, 200, `Layout ${optionNum}`),
           styleLabel: clampStr(opt.styleLabel, 120, 'Custom'),
+          layoutFocus: clampStr(opt.layoutFocus, 120),
           tagline: clampStr(opt.tagline, 240),
           summary: clampStr(opt.summary, 1500),
           visualEditPrompt: clampStr(opt.visualEditPrompt, 2000),
@@ -1298,6 +1398,7 @@ export async function saveGeneratedViewsToDb(
           optionNumber: optionNum,
           title: payload.title,
           styleLabel: payload.styleLabel,
+          layoutFocus: payload.layoutFocus || undefined,
           tagline: payload.tagline || undefined,
           summary: payload.summary || undefined,
           visualEditPrompt: payload.visualEditPrompt || undefined,
@@ -1638,10 +1739,82 @@ export async function updateDesignGenerationOptionsInDb(
     await updateDoc(doc(db, 'visitors', visitorId, 'generations', docId), {
       optionsSummary,
       optionCount: optionsSummary.length,
+      lastModifiedAtIso: new Date().toISOString(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+/**
+ * Transitions a saved generation draft between 'draft' and 'booked'
+ * (optionally attaching the resulting work order ID).
+ */
+export async function updateGenerationStatusInDb(
+  visitorId: string,
+  generationId: string,
+  draftStatus: 'draft' | 'booked',
+  bookedOrderId?: string | null
+): Promise<void> {
+  if (!VISITOR_ID_REGEX.test(visitorId)) return;
+  const docId = sanitizeDocId(generationId, 'gen');
+  const docPath = `visitors/${visitorId}/generations/${docId}`;
+
+  try {
+    await updateDoc(doc(db, 'visitors', visitorId, 'generations', docId), {
+      draftStatus,
+      ...(bookedOrderId !== undefined
+        ? { bookedOrderId: bookedOrderId ? clampStr(bookedOrderId, 80) : null }
+        : {}),
+      lastModifiedAtIso: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+/**
+ * Deletes a generation draft document along with all its persisted
+ * generatedViews and selectedDesigns documents inside a single batched write.
+ */
+export async function deleteGenerationDraftFromDb(
+  visitorId: string,
+  generationId: string
+): Promise<void> {
+  if (!VISITOR_ID_REGEX.test(visitorId)) return;
+  const docId = sanitizeDocId(generationId, 'gen');
+  const docPath = `visitors/${visitorId}/generations/${docId}`;
+
+  try {
+    const [viewsSnap, selectedSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, 'visitors', visitorId, 'generatedViews'),
+          where('visitorId', '==', visitorId),
+          where('generationId', '==', docId)
+        )
+      ),
+      getDocs(
+        query(
+          collection(db, 'visitors', visitorId, 'selectedDesigns'),
+          where('visitorId', '==', visitorId),
+          where('generationId', '==', docId)
+        )
+      ),
+    ]);
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'visitors', visitorId, 'generations', docId));
+    for (const viewDoc of viewsSnap.docs) {
+      batch.delete(viewDoc.ref);
+    }
+    for (const selDoc of selectedSnap.docs) {
+      batch.delete(selDoc.ref);
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
   }
 }
 

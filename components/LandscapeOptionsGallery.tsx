@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -13,6 +14,7 @@ import {
   Flower2,
   ImageIcon,
   Loader2,
+  Move,
   Package,
   Plus,
   Receipt,
@@ -20,10 +22,12 @@ import {
   RotateCcw,
   Scissors,
   SlidersHorizontal,
+  Sparkles,
   Sprout,
   Sun,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BeforeAfterSlider } from '@/components/BeforeAfterSlider';
@@ -51,10 +55,28 @@ import type {
   LandscapeOptionItem,
   LandscapeOptionsArtifact,
   LandscapePerspectiveView,
+  PersistedSelectedDesign,
 } from '@/lib/types';
 
 const PAGE_SIZE = 3;
 const MAX_DESIGNS = 9;
+
+interface PlacedPlantPin {
+  id: string;
+  speciesId: string;
+  name: string;
+  imageUrl?: string | null;
+  xPct: number;
+  yPct: number;
+  size: 'sm' | 'md' | 'lg';
+}
+
+function describePinPosition(pin: PlacedPlantPin): string {
+  const horiz = pin.xPct < 36 ? 'left' : pin.xPct > 64 ? 'right' : 'center';
+  const vert = pin.yPct < 36 ? 'upper/hanging' : pin.yPct > 64 ? 'lower/foreground' : 'mid-height/railing';
+  const sizeWord = pin.size === 'sm' ? 'small pot' : pin.size === 'lg' ? 'large statement pot' : 'medium pot';
+  return `${pin.name} placed at ${vert} ${horiz} (${sizeWord})`;
+}
 
 interface LandscapeOptionsGalleryProps {
   artifact: LandscapeOptionsArtifact;
@@ -66,13 +88,18 @@ interface LandscapeOptionsGalleryProps {
   onSelectOption?: (
     artifactId: string,
     option: LandscapeOptionItem,
-    viewMode: 'full' | 'compare'
+    viewMode: 'full' | 'compare',
+    immediate?: boolean
   ) => void;
   onRequestModify?: (option: LandscapeOptionItem) => void;
   onRedesignWithPlants?: (
     plantNames: string[],
-    conditions: EnvironmentConditions
+    conditions: EnvironmentConditions,
+    replaceArtifactId?: string
   ) => void;
+  selectedDesigns?: PersistedSelectedDesign[];
+  onRestoreSelectedDesign?: (design: PersistedSelectedDesign) => void;
+  onDeleteSelectedDesign?: (id: string) => void;
 }
 
 interface ThumbnailState {
@@ -175,13 +202,16 @@ export function LandscapeOptionsGallery({
   onSelectOption,
   onRequestModify,
   onRedesignWithPlants,
+  selectedDesigns = [],
+  onRestoreSelectedDesign,
+  onDeleteSelectedDesign,
 }: LandscapeOptionsGalleryProps) {
   const [options, setOptions] = useState<LandscapeOptionItem[]>(
     artifact.options.slice(0, MAX_DESIGNS)
   );
   const [currentPage, setCurrentPage] = useState(0);
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  const [detailTab, setDetailTab] = useState<'picture' | 'material' | 'cost'>(
+  const [detailTab, setDetailTab] = useState<'picture' | 'materials_cost'>(
     'picture'
   );
   const [pictureMode, setPictureMode] = useState<'after' | 'slider'>('after');
@@ -191,6 +221,9 @@ export function LandscapeOptionsGallery({
     Record<string, boolean>
   >({});
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [regeneratingPlantDesignId, setRegeneratingPlantDesignId] = useState<string | null>(null);
+  const [plantRegenLabel, setPlantRegenLabel] = useState<string | null>(null);
+  const [plantRegenError, setPlantRegenError] = useState<string | null>(null);
   const [thumbnails, setThumbnails] = useState<Record<string, ThumbnailState>>(
     {}
   );
@@ -205,6 +238,23 @@ export function LandscapeOptionsGallery({
   const [gallerySelectedSpeciesIds, setGallerySelectedSpeciesIds] = useState<
     string[]
   >([]);
+  const [placedPinsByOption, setPlacedPinsByOption] = useState<
+    Record<string, PlacedPlantPin[]>
+  >({});
+  const [pendingPlantEditsByOption, setPendingPlantEditsByOption] = useState<
+    Record<string, string[]>
+  >({});
+  const [activePinId, setActivePinId] = useState<string | null>(null);
+  const [draggingPin, setDraggingPin] = useState<{
+    optionId: string;
+    pinId: string;
+  } | null>(null);
+  const [changeRequestByOption, setChangeRequestByOption] = useState<
+    Record<string, string>
+  >({});
+  const [editedMetaByOption, setEditedMetaByOption] = useState<
+    Record<string, { editCount: number; lastChange: string }>
+  >({});
 
   const effectiveConditions = environmentConditions || localConditions;
   const handleConditionsChange = (next: EnvironmentConditions) => {
@@ -213,7 +263,24 @@ export function LandscapeOptionsGallery({
   };
 
   const detailPanelRef = useRef<HTMLDivElement | null>(null);
+  const photoCanvasRef = useRef<HTMLDivElement | null>(null);
+  const changeInputRef = useRef<HTMLInputElement | null>(null);
   const startedKeysRef = useRef<Set<string>>(new Set());
+  const optionsRef = useRef<LandscapeOptionItem[]>(options);
+  const plantRegenTimerRef = useRef<number | null>(null);
+  const plantRegenSeqRef = useRef(0);
+
+  useEffect(() => {
+    optionsRef.current = options;
+  }, [options]);
+
+  useEffect(() => {
+    return () => {
+      if (plantRegenTimerRef.current) {
+        window.clearTimeout(plantRegenTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setOptions(artifact.options.slice(0, MAX_DESIGNS));
@@ -1036,6 +1103,246 @@ export function LandscapeOptionsGallery({
     });
   };
 
+  const handleGenerateRealisticPreview = useCallback(
+    async (targetOption: LandscapeOptionItem, customChangeText?: string) => {
+      if (!targetOption.beforeImageUrl) return;
+      if (plantRegenTimerRef.current) {
+        window.clearTimeout(plantRegenTimerRef.current);
+      }
+
+      const trimmedCustomChange = (customChangeText ?? changeRequestByOption[targetOption.id] ?? '').trim();
+      const pins = placedPinsByOption[targetOption.id] || [];
+      const pendingEdits = pendingPlantEditsByOption[targetOption.id] || [];
+      const changeSummary =
+        trimmedCustomChange ||
+        (pendingEdits.length > 0
+          ? pendingEdits.slice(-3).join(', ')
+          : pins.length > 0
+            ? `Blending ${pins.length} pinned plant${pins.length === 1 ? '' : 's'}`
+            : 'Refreshing layout preview');
+
+      setPlantRegenError(null);
+      setPlantRegenLabel(changeSummary);
+      setRegeneratingPlantDesignId(targetOption.id);
+      setPictureMode('after');
+      setActiveAngleIndex(0);
+      setActivePinId(null);
+
+      const seq = ++plantRegenSeqRef.current;
+
+      try {
+        const latestOption =
+          optionsRef.current.find((o) => o.id === targetOption.id) ||
+          targetOption;
+        const baseParsed = parseDataUrl(latestOption.beforeImageUrl);
+        const refParsed = latestOption.afterImageUrl
+          ? parseDataUrl(latestOption.afterImageUrl)
+          : null;
+        const plantListText = latestOption.plants
+          .map((p) => `${p.quantity}× ${p.name} (${p.placement})`)
+          .join(', ');
+        const pinLayoutInstructions =
+          pins.length > 0
+            ? `Exact user-chosen plant placements on the photo: ${pins
+                .map(describePinPosition)
+                .join('; ')}.`
+            : '';
+
+        const editInstructions = [
+          latestOption.visualEditPrompt ||
+            `Transform this ${artifact.city} space in ${latestOption.styleLabel} style.`,
+          trimmedCustomChange
+            ? `SPECIFIC USER MODIFICATION REQUEST (apply clearly): ${trimmedCustomChange}.`
+            : '',
+          plantListText
+            ? `Updated plant selection to feature clearly in the space: ${plantListText}.`
+            : 'Simplify to clean planters and greenery matching the design style.',
+          pinLayoutInstructions,
+          pendingEdits.length > 0
+            ? `Latest user plant changes: ${pendingEdits.join(', ')}.`
+            : '',
+          'Keep the existing space architecture, railing, floor, lighting, and overall layout cohesive while naturally blending all updated plants and requested changes into realistic pots with natural shadows.',
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        const res = await fetch('/api/render-option', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: baseParsed.base64,
+            mimeType: baseParsed.mimeType,
+            editInstructions,
+            styleLabel: latestOption.styleLabel,
+            ...(refParsed?.base64
+              ? {
+                  referenceAfterBase64: refParsed.base64,
+                  referenceAfterMimeType: refParsed.mimeType,
+                }
+              : {}),
+          }),
+        });
+
+        const payload = (await res.json().catch(() => ({}))) as {
+          afterImageUrl?: string;
+          error?: string;
+        };
+
+        if (seq !== plantRegenSeqRef.current) return;
+
+        if (!res.ok || !payload.afterImageUrl) {
+          setPlantRegenError(
+            payload.error ||
+              'Could not regenerate the design preview with your changes.'
+          );
+          return;
+        }
+
+        const nextOptions = optionsRef.current.map((o) => {
+          if (o.id !== latestOption.id) return o;
+          const nextPerspectives = o.perspectiveViews?.map((pv) =>
+            pv.angleIndex === 0
+              ? {
+                  ...pv,
+                  afterImageUrl: payload.afterImageUrl,
+                  imageError: undefined,
+                }
+              : pv
+          );
+          return {
+            ...o,
+            afterImageUrl: payload.afterImageUrl,
+            imageError: undefined,
+            visualEditPrompt: editInstructions,
+            ...(nextPerspectives ? { perspectiveViews: nextPerspectives } : {}),
+          };
+        });
+
+        setOptions(nextOptions);
+        onOptionsUpdated?.(artifact.id, nextOptions);
+        const refreshed = nextOptions.find((o) => o.id === latestOption.id);
+        if (refreshed) {
+          onSelectOption?.(artifact.id, refreshed, 'full', true);
+        }
+        setEditedMetaByOption((prev) => ({
+          ...prev,
+          [latestOption.id]: {
+            editCount: (prev[latestOption.id]?.editCount || 0) + 1,
+            lastChange: changeSummary,
+          },
+        }));
+        setPlacedPinsByOption((prev) => ({ ...prev, [latestOption.id]: [] }));
+        setPendingPlantEditsByOption((prev) => ({ ...prev, [latestOption.id]: [] }));
+        if (trimmedCustomChange) {
+          setChangeRequestByOption((prev) => ({ ...prev, [latestOption.id]: '' }));
+        }
+        setPlantRegenError(null);
+      } catch {
+        if (seq === plantRegenSeqRef.current) {
+          setPlantRegenError(
+            'Network error while regenerating the design preview.'
+          );
+        }
+      } finally {
+        if (seq === plantRegenSeqRef.current) {
+          setRegeneratingPlantDesignId(null);
+          setPlantRegenLabel(null);
+        }
+      }
+    },
+    [
+      artifact.city,
+      artifact.id,
+      changeRequestByOption,
+      onOptionsUpdated,
+      onSelectOption,
+      pendingPlantEditsByOption,
+      placedPinsByOption,
+    ]
+  );
+
+  const handlePinPointerDown = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    optionId: string,
+    pinId: string
+  ) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setActivePinId(pinId);
+    setDraggingPin({ optionId, pinId });
+  };
+
+  const handlePinPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!draggingPin || !photoCanvasRef.current) return;
+    const rect = photoCanvasRef.current.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const xPct = Math.min(88, Math.max(12, ((e.clientX - rect.left) / rect.width) * 100));
+    const yPct = Math.min(84, Math.max(16, ((e.clientY - rect.top) / rect.height) * 100));
+    setPlacedPinsByOption((prev) => ({
+      ...prev,
+      [draggingPin.optionId]: (prev[draggingPin.optionId] || []).map((pin) =>
+        pin.id === draggingPin.pinId ? { ...pin, xPct, yPct } : pin
+      ),
+    }));
+  };
+
+  const handlePinPointerUp = () => {
+    setDraggingPin(null);
+  };
+
+  const handleResizePin = (
+    optionId: string,
+    pinId: string,
+    size: PlacedPlantPin['size']
+  ) => {
+    setPlacedPinsByOption((prev) => ({
+      ...prev,
+      [optionId]: (prev[optionId] || []).map((pin) =>
+        pin.id === pinId ? { ...pin, size } : pin
+      ),
+    }));
+  };
+
+  const handleRemovePinAndPlant = (optionId: string, pin: PlacedPlantPin) => {
+    setPlacedPinsByOption((prev) => ({
+      ...prev,
+      [optionId]: (prev[optionId] || []).filter((p) => p.id !== pin.id),
+    }));
+    setActivePinId((prev) => (prev === pin.id ? null : prev));
+    setGallerySelectedSpeciesIds((prev) =>
+      prev.filter((id) => id !== pin.speciesId)
+    );
+    const updated = options.map((opt) => {
+      if (opt.id !== optionId) return opt;
+      const nextPlants = opt.plants.filter(
+        (p) =>
+          p.speciesId !== pin.speciesId &&
+          p.name.toLowerCase() !== pin.name.toLowerCase()
+      );
+      const nextCostItems = opt.costItems.filter(
+        (c) =>
+          !(
+            c.category === 'plant' &&
+            c.item.toLowerCase().includes(pin.name.toLowerCase())
+          )
+      );
+      const nextEstimatedTotal = nextCostItems.reduce((s, r) => s + r.totalPrice, 0);
+      return {
+        ...opt,
+        plants: nextPlants,
+        costItems: nextCostItems,
+        estimatedTotal: nextEstimatedTotal,
+        tokenDepositAmount: computeTokenAmount(nextEstimatedTotal, opt.currencyCode),
+      };
+    });
+    setOptions(updated);
+    onOptionsUpdated?.(artifact.id, updated);
+    setPendingPlantEditsByOption((prev) => ({
+      ...prev,
+      [optionId]: [...(prev[optionId] || []).filter((m) => !m.includes(pin.name)), `Removed ${pin.name}`],
+    }));
+  };
+
   const handleTogglePlantSelection = (species: MatchedSpeciesCard) => {
     // Always keep gallery-level selection synced for "Redesign with Selected Plants"
     setGallerySelectedSpeciesIds((prev) =>
@@ -1185,6 +1492,56 @@ export function LandscapeOptionsGallery({
         updatedOpt,
         pictureMode === 'slider' ? 'compare' : 'full'
       );
+      setPictureMode('after');
+      setActiveAngleIndex(0);
+
+      if (isAlreadyInDesign) {
+        setPlacedPinsByOption((prev) => ({
+          ...prev,
+          [targetOptionId]: (prev[targetOptionId] || []).filter(
+            (pin) =>
+              pin.speciesId !== species.speciesId &&
+              pin.name.toLowerCase() !== species.commonName.toLowerCase()
+          ),
+        }));
+      } else {
+        const placement: 'hanging' | 'railing' | 'floor' =
+          species.recommendedSupplyTags.includes('hanging_basket')
+            ? 'hanging'
+            : species.recommendedSupplyTags.includes('railing_planter')
+              ? 'railing'
+              : 'floor';
+        const existingPins = placedPinsByOption[targetOptionId] || [];
+        const baseY = placement === 'hanging' ? 28 : placement === 'railing' ? 50 : 70;
+        const offsetX = 24 + ((existingPins.length * 19) % 56);
+        const newPin: PlacedPlantPin = {
+          id: `pin-${species.speciesId}-${Date.now()}`,
+          speciesId: species.speciesId,
+          name: species.commonName,
+          imageUrl: species.sampleImageUrl ?? null,
+          xPct: Math.min(82, Math.max(18, offsetX)),
+          yPct: Math.min(80, Math.max(20, baseY + (existingPins.length % 2 === 0 ? -3 : 3))),
+          size: 'md',
+        };
+        setPlacedPinsByOption((prev) => ({
+          ...prev,
+          [targetOptionId]: [
+            ...(prev[targetOptionId] || []).filter((p) => p.speciesId !== species.speciesId),
+            newPin,
+          ],
+        }));
+        setActivePinId(newPin.id);
+      }
+
+      setPendingPlantEditsByOption((prev) => ({
+        ...prev,
+        [targetOptionId]: [
+          ...(prev[targetOptionId] || []).filter((m) => !m.includes(species.commonName)),
+          isAlreadyInDesign
+            ? `Removed ${species.commonName}`
+            : `Added ${species.commonName}`,
+        ],
+      }));
     }
   };
 
@@ -1276,6 +1633,156 @@ export function LandscapeOptionsGallery({
         </div>
       </div>
 
+      {/* Persistent Chosen & Edited Designs Strip (quick switching without losing work) */}
+      {(() => {
+        type StripEntry = {
+          key: string;
+          label: string;
+          title: string;
+          imageUrl?: string;
+          currencySymbol: string;
+          estimatedTotal: number;
+          editCount: number;
+          isActive: boolean;
+          localOption?: LandscapeOptionItem;
+          persistedDesign?: PersistedSelectedDesign;
+        };
+
+        const entries: StripEntry[] = [];
+        const seenTitlesAndNums = new Set<string>();
+
+        for (const opt of options) {
+          const meta = editedMetaByOption[opt.id];
+          const pendingCount = (pendingPlantEditsByOption[opt.id] || []).length;
+          const matchesPersisted = selectedDesigns.find(
+            (sd) =>
+              sd.optionNumber === opt.optionNumber &&
+              sd.title.toLowerCase() === opt.title.toLowerCase()
+          );
+          if (meta || pendingCount > 0 || matchesPersisted) {
+            const key = `local-${opt.id}`;
+            seenTitlesAndNums.add(`${opt.optionNumber}:${opt.title.toLowerCase()}`);
+            entries.push({
+              key,
+              label: `Layout ${formatOptionNum(opt.optionNumber)}`,
+              title: opt.title,
+              imageUrl: opt.afterImageUrl || opt.beforeImageUrl,
+              currencySymbol: opt.currencySymbol,
+              estimatedTotal: opt.estimatedTotal,
+              editCount: (meta?.editCount || 0) + (pendingCount > 0 ? 1 : 0),
+              isActive: focusedOption?.id === opt.id,
+              localOption: opt,
+              persistedDesign: matchesPersisted,
+            });
+          }
+        }
+
+        for (const sd of selectedDesigns) {
+          const sig = `${sd.optionNumber}:${sd.title.toLowerCase()}`;
+          if (seenTitlesAndNums.has(sig)) continue;
+          seenTitlesAndNums.add(sig);
+          entries.push({
+            key: `sd-${sd.id}`,
+            label: `Layout ${formatOptionNum(sd.optionNumber)}`,
+            title: sd.title,
+            imageUrl: sd.afterImagePreview || sd.beforeImagePreview || undefined,
+            currencySymbol: sd.currencySymbol,
+            estimatedTotal: sd.estimatedTotal,
+            editCount: 0,
+            isActive: false,
+            persistedDesign: sd,
+          });
+        }
+
+        if (entries.length === 0) return null;
+
+        return (
+          <div className="border-b border-[#E6E0D5] bg-[#F4F2EC] px-4 sm:px-5 py-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold text-[#1B3B2B]">
+                Your Chosen &amp; Edited Designs ({entries.length})
+              </p>
+              <span className="text-[11px] text-[#5B635C]">
+                Switch back anytime to continue editing
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {entries.map((entry) => (
+                <div
+                  key={entry.key}
+                  onClick={() => {
+                    if (entry.localOption) {
+                      const idx = options.findIndex((o) => o.id === entry.localOption!.id);
+                      if (idx >= 0) setCurrentPage(Math.floor(idx / PAGE_SIZE));
+                      handleSelectDesign(entry.localOption, true);
+                      setDetailTab('picture');
+                    } else if (entry.persistedDesign && onRestoreSelectedDesign) {
+                      onRestoreSelectedDesign(entry.persistedDesign);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (entry.localOption) {
+                        handleSelectDesign(entry.localOption, true);
+                        setDetailTab('picture');
+                      } else if (entry.persistedDesign && onRestoreSelectedDesign) {
+                        onRestoreSelectedDesign(entry.persistedDesign);
+                      }
+                    }
+                  }}
+                  className={`group relative flex items-center gap-2.5 rounded-xl border px-2.5 py-2 transition-colors cursor-pointer shrink-0 max-w-[235px] ${
+                    entry.isActive
+                      ? 'border-[#1B3B2B] bg-white shadow-xs'
+                      : 'border-[#DDD7CA] bg-white/80 hover:border-[#1B3B2B]/50 hover:bg-white'
+                  }`}
+                >
+                  <div className="h-10 w-12 overflow-hidden rounded-lg bg-[#EAE4D8] shrink-0">
+                    {entry.imageUrl ? (
+                      <img
+                        src={entry.imageUrl}
+                        alt={entry.title}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-[#1B3B2B]">
+                        <Sprout className="h-4 w-4" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 pr-4">
+                    <p className="text-[11px] font-semibold text-[#181C18] truncate">
+                      {entry.label} · {entry.title}
+                    </p>
+                    <p className="text-[10px] text-[#5B635C] font-mono-tabular truncate">
+                      {entry.currencySymbol}
+                      {entry.estimatedTotal.toLocaleString()}
+                      {entry.editCount > 0 ? ' · Edited' : ' · Saved'}
+                    </p>
+                  </div>
+                  {entry.persistedDesign && onDeleteSelectedDesign && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteSelectedDesign(entry.persistedDesign!.id);
+                      }}
+                      aria-label={`Remove ${entry.title} from chosen designs`}
+                      className="absolute right-1.5 top-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-[#7A827A] hover:bg-[#FCEAE6] hover:text-[#963B25] cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* 3-Up Layout Selection Cards */}
       <div className="p-4 sm:p-5 space-y-5">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -1319,6 +1826,9 @@ export function LandscapeOptionsGallery({
                       <span className="absolute left-2.5 top-2.5 rounded-md bg-[#181C18]/80 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-[#FAF8F4] backdrop-blur-xs">
                         Layout {formatOptionNum(opt.optionNumber)} ·{' '}
                         {opt.styleLabel}
+                        {editedMetaByOption[opt.id]?.editCount
+                          ? ` · Edited`
+                          : ''}
                       </span>
                       <button
                         type="button"
@@ -1546,10 +2056,10 @@ export function LandscapeOptionsGallery({
                 </h4>
               </div>
 
-              {/* Ordered Tabs: 1. Enlarged Picture, 2. Material, 3. Itemized Cost */}
+              {/* Ordered 2-Step Flow: 1. Design & Plants -> 2. Materials & Cost */}
               <div
                 role="tablist"
-                aria-label="Selected design inspection tabs"
+                aria-label="Selected design workflow steps"
                 className="flex items-center gap-1 rounded-lg bg-[#EFECE4] p-1 overflow-x-auto max-w-full"
               >
                 <button
@@ -1564,293 +2074,530 @@ export function LandscapeOptionsGallery({
                   }`}
                 >
                   <ImageIcon className="h-3.5 w-3.5" />
-                  Enlarged Picture
+                  1. Design &amp; Plants
                 </button>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={detailTab === 'material'}
-                  onClick={() => setDetailTab('material')}
+                  aria-selected={detailTab === 'materials_cost'}
+                  onClick={() => setDetailTab('materials_cost')}
                   className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    detailTab === 'material'
+                    detailTab === 'materials_cost'
                       ? 'bg-white text-[#1B3B2B] shadow-xs'
                       : 'text-[#5A635B] hover:text-[#181C18]'
                   }`}
                 >
                   <Package className="h-3.5 w-3.5" />
-                  Material &amp; Plant Care
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={detailTab === 'cost'}
-                  onClick={() => setDetailTab('cost')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    detailTab === 'cost'
-                      ? 'bg-white text-[#1B3B2B] shadow-xs'
-                      : 'text-[#5A635B] hover:text-[#181C18]'
-                  }`}
-                >
-                  <Receipt className="h-3.5 w-3.5" />
-                  Itemized Cost
+                  2. Materials &amp; Cost
                 </button>
               </div>
             </div>
 
             {/* Selected Design Tab Content */}
             <div className="p-4 sm:p-5 space-y-4">
-              {/* TAB 1: ENLARGED PICTURE (FIRST) */}
-              {detailTab === 'picture' && (
-                <div className="space-y-4">
-                  {/* View Mode Controls inside Enlarged Picture (Full Design & Compare Before/After) */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 rounded-lg bg-[#FAF8F4] border border-[#E6E0D5] p-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPictureMode('after');
-                          onSelectOption?.(artifact.id, focusedOption, 'full');
-                        }}
-                        className={`rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                          pictureMode === 'after'
-                            ? 'bg-[#1B3B2B] text-white'
-                            : 'text-[#5A635B] hover:text-[#181C18]'
-                        }`}
-                      >
-                        Full Design
-                      </button>
-                      {focusedBeforeAfter && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPictureMode('slider');
-                            onSelectOption?.(artifact.id, focusedOption, 'compare');
-                          }}
-                          className={`inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                            pictureMode === 'slider'
-                              ? 'bg-[#1B3B2B] text-white'
-                              : 'text-[#5A635B] hover:text-[#181C18]'
-                          }`}
-                        >
-                          <SlidersHorizontal className="h-3 w-3" />
-                          Compare Before / After
-                        </button>
-                      )}
-                    </div>
+              {/* STEP 1: SIDE-BY-SIDE INTERACTIVE DESIGN PHOTO + PLANT PIN SANDBOX */}
+              {detailTab === 'picture' && (() => {
+                const currentPins = placedPinsByOption[focusedOption.id] || [];
+                const currentPendingEdits = pendingPlantEditsByOption[focusedOption.id] || [];
+                const selectedPin = currentPins.find((p) => p.id === activePinId) || null;
+                const isRenderingThisOption =
+                  regeneratingPlantDesignId === focusedOption.id;
+                const hasPendingVisualChanges =
+                  currentPins.length > 0 || currentPendingEdits.length > 0;
 
-                    {activePerspective?.afterImageUrl && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          if (!activePerspective.afterImageUrl) return;
-                          const link = document.createElement('a');
-                          link.href = activePerspective.afterImageUrl;
-                          link.download = `ai-scape-layout-${formatOptionNum(
-                            focusedOption.optionNumber
-                          )}-angle-${activePerspective.angleIndex + 1}.png`;
-                          link.click();
-                        }}
-                        className="whitespace-nowrap shrink-0"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Save PNG
-                      </Button>
-                    )}
-                  </div>
+                const resolvedPreviewAfterUrl =
+                  activePerspective?.angleIndex === 0
+                    ? activePerspective.afterImageUrl || focusedOption.afterImageUrl
+                    : activePerspective?.afterImageUrl;
 
-                  {/* Multi-Angle Perspective Switcher (shown when user provided 2+ photos) */}
-                  {focusedPerspectives.length > 1 && (
-                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E6E0D5] bg-[#FAF8F4] px-3 py-2">
-                      <span className="text-[11px] font-semibold text-[#5A635B] mr-1">
-                        Perspectives:
-                      </span>
-                      {focusedPerspectives.map((view) => {
-                        const isActive =
-                          activePerspective?.angleIndex === view.angleIndex;
-                        const isRenderingThis =
-                          renderingAngleKey ===
-                          `${focusedOption.id}:${view.angleIndex}`;
-                        return (
-                          <button
-                            key={view.angleIndex}
-                            type="button"
-                            onClick={() => {
-                              setActiveAngleIndex(view.angleIndex);
-                              if (!view.afterImageUrl) {
+                return (
+                  <div className="space-y-4">
+                    <div className="grid gap-4 2xl:grid-cols-[minmax(0,1.35fr)_minmax(340px,0.85fr)] 2xl:items-start">
+                      {/* LEFT COLUMN: Full-Width Photo Canvas + Interactive Plant Pins */}
+                      <div className="space-y-3 min-w-0">
+                        {/* View Mode Controls */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1 rounded-lg bg-[#FAF8F4] border border-[#E6E0D5] p-1">
+                            <button
+                              type="button"
+                              onClick={() => {
                                 setPictureMode('after');
-                              }
-                            }}
-                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                              isActive
-                                ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
-                                : 'border-[#D9D2C5] bg-white text-[#2F3730] hover:border-[#1B3B2B]/50'
-                            }`}
-                          >
-                            <img
-                              src={view.afterImageUrl || view.beforeImageUrl}
-                              alt={view.label}
-                              className="h-5 w-7 rounded object-cover shrink-0 border border-black/10"
-                            />
-                            <span className="whitespace-nowrap">{view.label}</span>
-                            {isRenderingThis ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : view.afterImageUrl ? (
-                              <Check
-                                className={`h-3 w-3 ${
-                                  isActive ? 'text-[#A7E3B9]' : 'text-[#2D6A4F]'
+                                onSelectOption?.(artifact.id, focusedOption, 'full');
+                              }}
+                              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                pictureMode === 'after'
+                                  ? 'bg-[#1B3B2B] text-white'
+                                  : 'text-[#5A635B] hover:text-[#181C18]'
+                              }`}
+                            >
+                              Full Design
+                            </button>
+                            {focusedBeforeAfter && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPictureMode('slider');
+                                  onSelectOption?.(artifact.id, focusedOption, 'compare');
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                  pictureMode === 'slider'
+                                    ? 'bg-[#1B3B2B] text-white'
+                                    : 'text-[#5A635B] hover:text-[#181C18]'
                                 }`}
-                              />
-                            ) : null}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Enlarged Image Showcase */}
-                  {pictureMode === 'slider' && focusedBeforeAfter ? (
-                    <BeforeAfterSlider
-                      artifact={focusedBeforeAfter}
-                      onInspect={onInspectOptionBeforeAfter}
-                    />
-                  ) : (
-                    <div className="relative aspect-[16/10] w-full overflow-hidden rounded-2xl border border-[#E4DFD4] bg-[#191D19]">
-                      {activePerspective?.afterImageUrl ? (
-                        <>
-                          <img
-                            src={activePerspective.afterImageUrl}
-                            alt={`Enlarged view of ${focusedOption.title} — ${activePerspective.label}`}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover"
-                          />
-                          <span className="absolute left-3 top-3 rounded-md bg-[#1B3B2B]/85 px-2.5 py-1 text-xs font-medium text-white backdrop-blur-xs">
-                            Layout {formatOptionNum(focusedOption.optionNumber)}{' '}
-                            · {focusedOption.styleLabel}
-                            {focusedPerspectives.length > 1
-                              ? ` · ${activePerspective.label}`
-                              : ''}
-                          </span>
-                        </>
-                      ) : activePerspective && activePerspective.angleIndex > 0 ? (
-                        <div className="relative h-full w-full">
-                          <img
-                            src={activePerspective.beforeImageUrl}
-                            alt={`${focusedOption.title} — ${activePerspective.label}`}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover opacity-55"
-                          />
-                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#181C18]/50 p-6 text-center text-white">
-                            {activePerspective.imageError ? (
-                              <AlertCircle className="h-6 w-6 text-[#F6C8B6]" />
-                            ) : (
-                              <ImageIcon className="h-6 w-6 text-[#D8E8DD]" />
+                              >
+                                <SlidersHorizontal className="h-3 w-3" />
+                                Compare Before / After
+                              </button>
                             )}
-                            <p className="max-w-md text-xs leading-relaxed">
-                              {activePerspective.imageError ||
-                                `Preview how Layout ${formatOptionNum(
-                                  focusedOption.optionNumber
-                                )} looks from ${activePerspective.label}, matching the plants, pots, and finishes from Angle 1.`}
-                            </p>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="subtle"
-                              disabled={
-                                renderingAngleKey ===
-                                  `${focusedOption.id}:${activePerspective.angleIndex}` ||
-                                Boolean(renderingAngleKey)
-                              }
-                              onClick={() =>
-                                void handleRenderPerspective(
-                                  focusedOption,
-                                  activePerspective.angleIndex
-                                )
-                              }
-                            >
-                              {renderingAngleKey ===
-                              `${focusedOption.id}:${activePerspective.angleIndex}` ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <RefreshCw className="h-3.5 w-3.5" />
-                              )}
-                              {renderingAngleKey ===
-                              `${focusedOption.id}:${activePerspective.angleIndex}`
-                                ? `Rendering ${activePerspective.label}...`
-                                : `Render ${activePerspective.label} with This Design`}
-                            </Button>
                           </div>
-                        </div>
-                      ) : (
-                        <div className="relative h-full w-full">
-                          <img
-                            src={focusedOption.beforeImageUrl}
-                            alt={focusedOption.title}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover opacity-35"
-                          />
-                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#181C18]/55 p-6 text-center text-white">
-                            <AlertCircle className="h-6 w-6 text-[#F6C8B6]" />
-                            <p className="max-w-md text-xs leading-relaxed">
-                              {focusedOption.imageError ||
-                                'The enlarged render for this layout did not complete.'}
-                            </p>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="subtle"
-                              disabled={retryingId === focusedOption.id}
-                              onClick={() => void handleRetryRender(focusedOption)}
-                            >
-                              {retryingId === focusedOption.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <RefreshCw className="h-3.5 w-3.5" />
-                              )}
-                              {retryingId === focusedOption.id
-                                ? 'Rendering...'
-                                : 'Retry Enlarged Render'}
-                            </Button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
 
-                  {/* Summary + Quick Navigation to Material & Plant Care */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] px-4 py-3 text-xs">
-                    <div className="space-y-1 max-w-2xl">
-                      <p className="leading-relaxed text-[#384038]">
-                        {focusedOption.summary}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#5B635C]">
-                        <span className="inline-flex items-center gap-1">
-                          <Clock className="h-3 w-3 text-[#C25E3A]" />
-                          {focusedOption.estimatedSetupTime}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{focusedOption.maintenanceLevel} maintenance</span>
+                          {activePerspective?.afterImageUrl && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                if (!activePerspective.afterImageUrl) return;
+                                const link = document.createElement('a');
+                                link.href = activePerspective.afterImageUrl;
+                                link.download = `ai-scape-layout-${formatOptionNum(
+                                  focusedOption.optionNumber
+                                )}-angle-${activePerspective.angleIndex + 1}.png`;
+                                link.click();
+                              }}
+                              className="whitespace-nowrap shrink-0"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Save PNG
+                            </Button>
+                          )}
+                        </div>
+
+                        {/* Multi-Angle Perspective Switcher */}
+                        {focusedPerspectives.length > 1 && (
+                          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E6E0D5] bg-[#FAF8F4] px-3 py-2">
+                            <span className="text-[11px] font-semibold text-[#5A635B] mr-1">
+                              Perspectives:
+                            </span>
+                            {focusedPerspectives.map((view) => {
+                              const isActive =
+                                activePerspective?.angleIndex === view.angleIndex;
+                              const isRenderingThis =
+                                renderingAngleKey ===
+                                `${focusedOption.id}:${view.angleIndex}`;
+                              return (
+                                <button
+                                  key={view.angleIndex}
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveAngleIndex(view.angleIndex);
+                                    if (!view.afterImageUrl) {
+                                      setPictureMode('after');
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                                    isActive
+                                      ? 'border-[#1B3B2B] bg-[#1B3B2B] text-white'
+                                      : 'border-[#D9D2C5] bg-white text-[#2F3730] hover:border-[#1B3B2B]/50'
+                                  }`}
+                                >
+                                  <img
+                                    src={view.afterImageUrl || view.beforeImageUrl}
+                                    alt={view.label}
+                                    className="h-5 w-7 rounded object-cover shrink-0 border border-black/10"
+                                  />
+                                  <span className="whitespace-nowrap">{view.label}</span>
+                                  {isRenderingThis ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : view.afterImageUrl ? (
+                                    <Check
+                                      className={`h-3 w-3 ${
+                                        isActive ? 'text-[#A7E3B9]' : 'text-[#2D6A4F]'
+                                      }`}
+                                    />
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* Enlarged Image Showcase with Draggable Plant Pins */}
+                        {pictureMode === 'slider' && focusedBeforeAfter ? (
+                          <BeforeAfterSlider
+                            artifact={focusedBeforeAfter}
+                            onInspect={onInspectOptionBeforeAfter}
+                          />
+                        ) : (
+                          <div
+                            ref={photoCanvasRef}
+                            onClick={() => setActivePinId(null)}
+                            onPointerMove={handlePinPointerMove}
+                            onPointerUp={handlePinPointerUp}
+                            onPointerCancel={handlePinPointerUp}
+                            className="relative aspect-[16/10] min-h-[220px] sm:min-h-[320px] w-full overflow-hidden rounded-2xl border border-[#E4DFD4] bg-[#191D19] select-none"
+                          >
+                            {resolvedPreviewAfterUrl ? (
+                              <>
+                                <img
+                                  src={resolvedPreviewAfterUrl}
+                                  alt={`Enlarged view of ${focusedOption.title} — ${activePerspective?.label || 'Primary View'}`}
+                                  referrerPolicy="no-referrer"
+                                  draggable={false}
+                                  className="h-full w-full object-cover pointer-events-none"
+                                />
+                                <span className="pointer-events-none absolute left-3 top-3 rounded-md bg-[#1B3B2B]/85 px-2.5 py-1 text-xs font-medium text-white backdrop-blur-xs">
+                                  Layout {formatOptionNum(focusedOption.optionNumber)}{' '}
+                                  · {focusedOption.styleLabel}
+                                  {focusedPerspectives.length > 1 && activePerspective
+                                    ? ` · ${activePerspective.label}`
+                                    : ''}
+                                </span>
+
+                                {/* Interactive Plant Photo Pins (drag to place before blending with AI) */}
+                                {(activePerspective?.angleIndex ?? 0) === 0 &&
+                                  currentPins.map((pin) => {
+                                    const isSelected = activePinId === pin.id;
+                                    const dimClass =
+                                      pin.size === 'sm'
+                                        ? 'h-12 w-12 sm:h-14 sm:w-14'
+                                        : pin.size === 'lg'
+                                          ? 'h-20 w-20 sm:h-24 sm:w-24'
+                                          : 'h-16 w-16 sm:h-[72px] sm:w-[72px]';
+                                    return (
+                                      <div
+                                        key={pin.id}
+                                        role="button"
+                                        tabIndex={0}
+                                        aria-label={`Drag ${pin.name} to reposition on design`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setActivePinId(pin.id);
+                                        }}
+                                        onPointerDown={(e) =>
+                                          handlePinPointerDown(e, focusedOption.id, pin.id)
+                                        }
+                                        style={{
+                                          left: `${pin.xPct}%`,
+                                          top: `${pin.yPct}%`,
+                                          transform: 'translate(-50%, -50%)',
+                                        }}
+                                        className={`group absolute z-10 flex flex-col items-center touch-none cursor-grab active:cursor-grabbing focus:outline-none ${
+                                          isSelected ? 'z-20' : ''
+                                        }`}
+                                      >
+                                        <div
+                                          className={`relative overflow-hidden rounded-xl bg-[#F2EFE8] shadow-xl transition-transform ${dimClass} ${
+                                            isSelected
+                                              ? 'ring-3 ring-[#1B3B2B] scale-105'
+                                              : 'ring-2 ring-white/95 hover:scale-105'
+                                          }`}
+                                        >
+                                          {pin.imageUrl ? (
+                                            <img
+                                              src={pin.imageUrl}
+                                              alt={pin.name}
+                                              draggable={false}
+                                              referrerPolicy="no-referrer"
+                                              className="h-full w-full object-cover pointer-events-none"
+                                            />
+                                          ) : (
+                                            <div className="flex h-full w-full items-center justify-center bg-[#EEF3EF] text-[#1B3B2B]">
+                                              <Sprout className="h-6 w-6" />
+                                            </div>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onPointerDown={(e) => e.stopPropagation()}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleRemovePinAndPlant(focusedOption.id, pin);
+                                            }}
+                                            aria-label={`Remove ${pin.name}`}
+                                            className="absolute right-0.5 top-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#181C18]/80 text-white hover:bg-[#963B25] cursor-pointer"
+                                          >
+                                            <X className="h-3 w-3" />
+                                          </button>
+                                        </div>
+                                        <span className="mt-1 max-w-[100px] truncate rounded bg-[#181C18]/80 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs">
+                                          {pin.name}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+
+                                {(activePerspective?.angleIndex ?? 0) === 0 && currentPins.length > 0 && (
+                                  <span className="pointer-events-none absolute bottom-2.5 left-3 inline-flex items-center gap-1 rounded-md bg-[#181C18]/75 px-2 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
+                                    <Move className="h-3 w-3" />
+                                    Drag plants to arrange · then blend with AI
+                                  </span>
+                                )}
+                              </>
+                            ) : activePerspective && activePerspective.angleIndex > 0 ? (
+                              <div className="relative h-full w-full">
+                                <img
+                                  src={activePerspective.beforeImageUrl}
+                                  alt={`${focusedOption.title} — ${activePerspective.label}`}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover opacity-55"
+                                />
+                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#181C18]/50 p-6 text-center text-white">
+                                  {activePerspective.imageError ? (
+                                    <AlertCircle className="h-6 w-6 text-[#F6C8B6]" />
+                                  ) : (
+                                    <ImageIcon className="h-6 w-6 text-[#D8E8DD]" />
+                                  )}
+                                  <p className="max-w-md text-xs leading-relaxed">
+                                    {activePerspective.imageError ||
+                                      `Preview how Layout ${formatOptionNum(
+                                        focusedOption.optionNumber
+                                      )} looks from ${activePerspective.label}, matching the plants, pots, and finishes from Angle 1.`}
+                                  </p>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="subtle"
+                                    disabled={
+                                      renderingAngleKey ===
+                                        `${focusedOption.id}:${activePerspective.angleIndex}` ||
+                                      Boolean(renderingAngleKey)
+                                    }
+                                    onClick={() =>
+                                      void handleRenderPerspective(
+                                        focusedOption,
+                                        activePerspective.angleIndex
+                                      )
+                                    }
+                                  >
+                                    {renderingAngleKey ===
+                                    `${focusedOption.id}:${activePerspective.angleIndex}` ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <RefreshCw className="h-3.5 w-3.5" />
+                                    )}
+                                    {renderingAngleKey ===
+                                    `${focusedOption.id}:${activePerspective.angleIndex}`
+                                      ? `Rendering ${activePerspective.label}...`
+                                      : `Render ${activePerspective.label} with This Design`}
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="relative h-full w-full">
+                                <img
+                                  src={focusedOption.beforeImageUrl}
+                                  alt={focusedOption.title}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover opacity-35"
+                                />
+                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#181C18]/55 p-6 text-center text-white">
+                                  <AlertCircle className="h-6 w-6 text-[#F6C8B6]" />
+                                  <p className="max-w-md text-xs leading-relaxed">
+                                    {focusedOption.imageError ||
+                                      'The enlarged render for this layout did not complete.'}
+                                  </p>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="subtle"
+                                    disabled={retryingId === focusedOption.id}
+                                    onClick={() => void handleRetryRender(focusedOption)}
+                                  >
+                                    {retryingId === focusedOption.id ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <RefreshCw className="h-3.5 w-3.5" />
+                                    )}
+                                    {retryingId === focusedOption.id
+                                      ? 'Rendering...'
+                                      : 'Retry Enlarged Render'}
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+                            {isRenderingThisOption && (
+                              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2.5 bg-[#181C18]/65 p-6 text-center text-white backdrop-blur-[2px]">
+                                <Loader2 className="h-7 w-7 animate-spin text-[#C8E4CE]" />
+                                <p className="text-sm font-semibold">
+                                  Blending your plants into the photo…
+                                </p>
+                                {plantRegenLabel && (
+                                  <p className="text-xs text-white/80 max-w-sm">
+                                    {plantRegenLabel}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Selected Pin Controls (Touch-friendly resize + remove) */}
+                        {selectedPin && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#B8CEBF] bg-[#F3F8F4] px-3 py-2 text-xs">
+                            <span className="font-semibold text-[#1B3B2B] truncate">
+                              {selectedPin.name}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] text-[#5B635C]">Size:</span>
+                              {(['sm', 'md', 'lg'] as const).map((sz) => (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  onClick={() =>
+                                    handleResizePin(focusedOption.id, selectedPin.id, sz)
+                                  }
+                                  className={`min-w-[28px] rounded-md px-2 py-1 text-[11px] font-semibold uppercase cursor-pointer ${
+                                    selectedPin.size === sz
+                                      ? 'bg-[#1B3B2B] text-white'
+                                      : 'bg-white text-[#384038] border border-[#D4DDD7]'
+                                  }`}
+                                >
+                                  {sz === 'sm' ? 'S' : sz === 'md' ? 'M' : 'L'}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleRemovePinAndPlant(focusedOption.id, selectedPin)
+                                }
+                                className="ml-1 inline-flex items-center gap-1 rounded-md border border-[#E5C9C0] bg-white px-2 py-1 text-[11px] font-medium text-[#8C4532] hover:bg-[#FDF3F0] cursor-pointer"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {plantRegenError && (
+                          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E8CEC6] bg-[#FDF6F3] px-3.5 py-2 text-xs text-[#8C4532]">
+                            <span className="inline-flex items-center gap-1.5">
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                              {plantRegenError}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPlantRegenError(null)}
+                              className="font-semibold hover:underline cursor-pointer shrink-0"
+                            >
+                              Dismiss
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Inline Single-Design Change Input (edits ONLY this design, never regenerates 9) */}
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const reqText = (changeRequestByOption[focusedOption.id] || '').trim();
+                            if (!reqText || isRenderingThisOption) return;
+                            void handleGenerateRealisticPreview(focusedOption, reqText);
+                          }}
+                          className="flex items-center gap-2 rounded-xl border border-[#DFD9CC] bg-white px-3 py-2"
+                        >
+                          <input
+                            ref={changeInputRef}
+                            type="text"
+                            value={changeRequestByOption[focusedOption.id] || ''}
+                            onChange={(e) =>
+                              setChangeRequestByOption((prev) => ({
+                                ...prev,
+                                [focusedOption.id]: e.target.value,
+                              }))
+                            }
+                            placeholder={`Ask for a change to Layout ${formatOptionNum(focusedOption.optionNumber)} (e.g. terracotta pots, fairy lights)...`}
+                            aria-label="Ask for a change to this selected design"
+                            className="min-w-0 flex-1 bg-transparent text-xs text-[#181C18] placeholder:text-[#7A827A] focus:outline-none"
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              isRenderingThisOption ||
+                              !(changeRequestByOption[focusedOption.id] || '').trim()
+                            }
+                            className="whitespace-nowrap shrink-0"
+                          >
+                            Apply Change
+                          </Button>
+                        </form>
+                      </div>
+
+                      {/* RIGHT COLUMN: Compact Searchable Plant Picker */}
+                      <div className="overflow-hidden rounded-xl border border-[#E6E0D5] bg-white min-w-0">
+                        <DesignPlantPicker
+                          conditions={effectiveConditions}
+                          onChangeConditions={handleConditionsChange}
+                          city={artifact.city}
+                          selectedPlantIds={activeSelectedPlantIds}
+                          focusedDesignLabel={`Layout ${formatOptionNum(focusedOption.optionNumber)} (${focusedOption.title})`}
+                          layout="sidebar"
+                          onTogglePlant={handleTogglePlantSelection}
+                        />
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setDetailTab('material')}
-                        className="whitespace-nowrap"
-                      >
-                        Inspect Materials &amp; Plant Care
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              )}
 
-              {/* TAB 2: MATERIAL PICTURES + PLANT CARE & MAINTENANCE (NO PRICES) */}
-              {detailTab === 'material' && (
+                    {/* Sticky Bottom Action Bar inside Step 1 when pins/edits are ready */}
+                    {typeof document !== 'undefined' &&
+                      hasPendingVisualChanges &&
+                      createPortal(
+                        <div className="fixed inset-x-0 bottom-3 z-[60] flex justify-center px-3 pointer-events-none">
+                          <div className="pointer-events-auto flex w-full max-w-xl items-center justify-between gap-3 rounded-2xl bg-[#1B3B2B] px-3.5 py-2.5 text-white shadow-xl">
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold leading-tight truncate">
+                                {currentPins.length > 0
+                                  ? `${currentPins.length} pin${currentPins.length === 1 ? '' : 's'} placed on photo`
+                                  : `${currentPendingEdits.length} plant update${currentPendingEdits.length === 1 ? '' : 's'} pending`}
+                              </p>
+                              <p className="text-[11px] text-white/75 truncate">
+                                Drag plants to adjust, then blend realistically
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPlacedPinsByOption((prev) => ({
+                                    ...prev,
+                                    [focusedOption.id]: [],
+                                  }));
+                                  setPendingPlantEditsByOption((prev) => ({
+                                    ...prev,
+                                    [focusedOption.id]: [],
+                                  }));
+                                  setActivePinId(null);
+                                }}
+                                className="rounded-lg px-2 py-2 text-[11px] font-medium text-white/80 hover:text-white cursor-pointer whitespace-nowrap"
+                              >
+                                Clear
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isRenderingThisOption}
+                                onClick={() =>
+                                  void handleGenerateRealisticPreview(focusedOption)
+                                }
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white px-3.5 text-xs font-semibold text-[#1B3B2B] hover:bg-[#F3EFE6] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                {isRenderingThisOption ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Sparkles className="h-3.5 w-3.5" />
+                                )}
+                                {isRenderingThisOption ? 'Blending...' : 'Generate Preview'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>,
+                        document.body
+                      )}
+                  </div>
+                );
+              })()}
+
+              {/* STEP 2: UNIFIED MATERIALS, PLANT CARE, CARE KIT & ITEMIZED COST */}
+              {detailTab === 'materials_cost' && (
                 <div className="space-y-5">
                   {/* Section A: Materials Used in Rendered Photo (Picture & Details only) */}
                   <div className="rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] p-4 space-y-3">
@@ -2120,24 +2867,27 @@ export function LandscapeOptionsGallery({
                     </div>
                   </div>
 
-                  <div className="flex justify-end">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setDetailTab('cost')}
-                      className="whitespace-nowrap"
-                    >
-                      Next: View Itemized Cost
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              )}
+                  {/* Plant Health & Care Supplies (with Add Complete Care Kit) */}
+                  <DesignCareMaterialsPanel
+                    option={focusedOption}
+                    onAddCareMaterial={handleAddCareMaterial}
+                    onUpdateCareMaterialQty={handleUpdateCareMaterialQty}
+                    onAddAllCareMaterials={handleAddAllCareMaterials}
+                  />
 
-              {/* TAB 3: ITEMIZED COST (With Remove / Add Back Controls) */}
-              {detailTab === 'cost' && focusedTotals && (
-                <div className="space-y-3">
+                  {/* Itemized Cost Breakdown (live DB-synced pricing) */}
+                  {focusedTotals && (
+                    <div className="space-y-3 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h5 className="text-xs font-semibold uppercase tracking-[0.1em] text-[#1B3B2B]">
+                            Itemized Cost Breakdown
+                          </h5>
+                          <p className="text-[11px] text-[#6B746C] mt-0.5">
+                            Live plant pricing from the database — remove any item you do not need and restore it anytime.
+                          </p>
+                        </div>
+                      </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#ECE7DD] bg-[#FAF8F4] px-3.5 py-2.5 text-xs">
                     <span className="text-[#525B53]">
                       Remove any item you do not need—removed items stay marked so you can add them back anytime.
@@ -2317,17 +3067,11 @@ export function LandscapeOptionsGallery({
                       </tfoot>
                     </table>
                   </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-
-            {/* Shoppable Plant Health & Care Materials Matched to Chosen Design */}
-            <DesignCareMaterialsPanel
-              option={focusedOption}
-              onAddCareMaterial={handleAddCareMaterial}
-              onUpdateCareMaterialQty={handleUpdateCareMaterialQty}
-              onAddAllCareMaterials={handleAddAllCareMaterials}
-            />
 
             {/* Bottom Booking & Actions Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#ECE7DD] bg-[#FAF8F4] px-4 py-3.5 sm:px-5">
@@ -2353,18 +3097,23 @@ export function LandscapeOptionsGallery({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {onRequestModify && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => onRequestModify(focusedOption)}
-                    className="whitespace-nowrap"
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    Modify This Design
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setDetailTab('picture');
+                    requestAnimationFrame(() => {
+                      changeInputRef.current?.focus();
+                      changeInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    });
+                    if (!onRequestModify) return;
+                  }}
+                  className="whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  Edit This Design
+                </Button>
                 <Button
                   type="button"
                   size="sm"
@@ -2385,8 +3134,7 @@ export function LandscapeOptionsGallery({
                   }
                   className="px-4 whitespace-nowrap"
                 >
-                  Finalize Layout {formatOptionNum(focusedOption.optionNumber)} &amp;
-                  Book Gardener
+                  Finalize Layout
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
               </div>
@@ -2395,28 +3143,30 @@ export function LandscapeOptionsGallery({
         )}
       </div>
 
-      {/* Post-Design Plant Kind & Species Picker (shown AFTER the designs are generated) */}
-      <DesignPlantPicker
-        conditions={effectiveConditions}
-        onChangeConditions={handleConditionsChange}
-        city={artifact.city}
-        selectedPlantIds={activeSelectedPlantIds}
-        focusedDesignLabel={
-          focusedOption
-            ? `Layout ${formatOptionNum(focusedOption.optionNumber)} (${focusedOption.title})`
-            : null
-        }
-        onTogglePlant={handleTogglePlantSelection}
-        onApplySelectedToDesign={
-          onRedesignWithPlants
-            ? (selectedSpecies) =>
-                onRedesignWithPlants(
-                  selectedSpecies.map((s) => s.commonName),
-                  effectiveConditions
-                )
-            : undefined
-        }
-      />
+      {/* Show plant picker below the gallery only before a specific design is selected */}
+      {!focusedOption && (
+        <DesignPlantPicker
+          conditions={effectiveConditions}
+          onChangeConditions={handleConditionsChange}
+          city={artifact.city}
+          selectedPlantIds={activeSelectedPlantIds}
+          focusedDesignLabel={null}
+          layout="grid"
+          onTogglePlant={handleTogglePlantSelection}
+          onClearSelected={() => setGallerySelectedSpeciesIds([])}
+          onApplySelectedToDesign={
+            onRedesignWithPlants
+              ? (selectedSpecies) => {
+                  onRedesignWithPlants(
+                    selectedSpecies.map((s) => s.commonName),
+                    effectiveConditions,
+                    artifact.id
+                  );
+                }
+              : undefined
+          }
+        />
+      )}
     </section>
   );
 }

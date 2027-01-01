@@ -362,7 +362,13 @@ export interface PersistedGenerationRecord {
   optionsSummary: PersistedGenerationOptionSummary[];
   beforeImagePreview?: string;
   afterImagePreview?: string;
+  draftStatus?: 'draft' | 'booked';
+  bookedOrderId?: string | null;
+  climateNote?: string;
+  environmentConditions?: EnvironmentConditions | null;
+  spaceDimensions?: SpaceDimensions | null;
   createdAtMs: number;
+  updatedAtMs?: number;
 }
 
 export interface PersistedUploadedPhoto {
@@ -388,6 +394,7 @@ export interface PersistedGeneratedView {
   optionNumber: number;
   title: string;
   styleLabel: string;
+  layoutFocus?: string;
   tagline?: string;
   summary?: string;
   visualEditPrompt?: string;

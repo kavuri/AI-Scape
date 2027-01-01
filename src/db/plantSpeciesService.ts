@@ -43,6 +43,7 @@ export interface SpeciesWithVendorPricing {
   pricingUpdatedBy: string | null;
   pricingUpdatedAt: string | null;
   totalVendorQuantity: number;
+  sampleImageUrl: string | null;
   sampleVendorProducts: Array<{
     listingId: string;
     productName: string;
@@ -416,6 +417,7 @@ async function querySpeciesWithPricing(params: {
   const pricedCountExpr = sql<number>`COUNT(${vendorPlantListings.price}) FILTER (WHERE ${vendorPlantListings.price} IS NOT NULL AND ${vendorPlantListings.price} > 0)::int`;
   const totalQtyExpr = sql<number>`COALESCE(SUM(${vendorPlantListings.quantityAvailable}), 0)::int`;
   const hasEmbeddingExpr = sql<boolean>`(${plantSpecies.searchEmbedding} IS NOT NULL)`;
+  const sampleImageUrlExpr = sql<string | null>`MAX(NULLIF(TRIM(${vendorPlantListings.imageUrl}), '')) FILTER (WHERE (${vendorPlantListings.imageUrl} LIKE 'https://%' OR ${vendorPlantListings.imageUrl} LIKE 'http://%') AND ${vendorPlantListings.imageUrl} NOT LIKE '%/s/%/s/%')`;
 
   const orderByClauses: SQL[] = [];
   if (params.queryVector && params.queryVector.length === 768) {
@@ -449,6 +451,7 @@ async function querySpeciesWithPricing(params: {
       minVendorPrice: minPriceExpr,
       maxVendorPrice: maxPriceExpr,
       totalVendorQuantity: totalQtyExpr,
+      sampleImageUrl: sampleImageUrlExpr,
       tableMinVendorPrice: plantPricing.minVendorPrice,
       ownerPrice: plantPricing.ownerPrice,
       pricingNotes: plantPricing.notes,
@@ -510,6 +513,13 @@ async function querySpeciesWithPricing(params: {
       pricingUpdatedBy: r.pricingUpdatedBy || null,
       pricingUpdatedAt: r.pricingUpdatedAt ? r.pricingUpdatedAt.toISOString() : null,
       totalVendorQuantity: r.totalVendorQuantity ?? 0,
+      sampleImageUrl:
+        typeof r.sampleImageUrl === 'string' &&
+        /^https?:\/\//i.test(r.sampleImageUrl.trim())
+          ? r.sampleImageUrl
+              .trim()
+              .replace(/(\/s\/[a-f0-9]+)\1/i, '$1')
+          : null,
       sampleVendorProducts: [],
     };
   });

@@ -61,6 +61,7 @@ import {
 } from '@/lib/spaceSizing';
 import { SAMPLE_SPACES } from '@/lib/sampleSpaces';
 import {
+  deleteGenerationDraftFromDb,
   deleteSavedDesignFromDb,
   deleteSelectedDesignFromDb,
   deleteUploadedPhotoFromDb,
@@ -77,6 +78,7 @@ import {
   syncVisitorSiteContext,
   updateDesignGenerationOptionsInDb,
   updateGeneratedViewInDb,
+  updateGenerationStatusInDb,
   upsertSelectedDesignToDb,
 } from '@/lib/visitorStore';
 import type {
@@ -395,6 +397,8 @@ export default function AiScapePage() {
   >([]);
   const [activeSelectedOption, setActiveSelectedOption] =
     useState<LandscapeOptionItem | null>(null);
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
   const [visitorId, setVisitorId] = useState<string | null>(null);
 
   // Finalize & Token Deposit Checkout Modal state
@@ -451,7 +455,19 @@ export default function AiScapePage() {
   const artifactToGenerationIdRef = useRef<Record<string, string>>({});
   const optionIdToViewIdRef = useRef<Record<string, string>>({});
   const optionUpdateTimerRef = useRef<number | null>(null);
-  const selectedDesignTimerRef = useRef<number | null>(null);
+  const selectedDesignTimersRef = useRef<Record<string, number>>({});
+  const activeDraftIdRef = useRef<string | null>(null);
+  const draftNoticeTimerRef = useRef<number | null>(null);
+
+  const showDraftNotice = useCallback((message: string) => {
+    setDraftNotice(message);
+    if (draftNoticeTimerRef.current) {
+      window.clearTimeout(draftNoticeTimerRef.current);
+    }
+    draftNoticeTimerRef.current = window.setTimeout(() => {
+      setDraftNotice(null);
+    }, 3200);
+  }, []);
 
   // Close profile dropdown on outside click or Escape
   useEffect(() => {
@@ -1262,10 +1278,29 @@ export default function AiScapePage() {
   }, [applyWeatherForLocation]);
 
   const sendMessage = useCallback(
-    async (overridePrompt?: string, overrideImageDataUrl?: string | null) => {
+    async (
+      overridePrompt?: string,
+      overrideImageDataUrl?: string | null,
+      sendOptions?: {
+        requiredPlants?: string[];
+        environmentConditions?: EnvironmentConditions;
+        replaceArtifactId?: string;
+      }
+    ) => {
       const text = (overridePrompt ?? inputValue).trim();
       const imageForTurn =
         overrideImageDataUrl ?? pendingUploadDataUrl ?? activeImageDataUrl;
+      const effectiveEnvConditions =
+        sendOptions?.environmentConditions ?? environmentConditions;
+      const requiredPlantsPayload = Array.isArray(sendOptions?.requiredPlants)
+        ? Array.from(
+            new Set(
+              sendOptions.requiredPlants
+                .map((p) => p.trim())
+                .filter(Boolean)
+            )
+          ).slice(0, 12)
+        : [];
 
       if ((!text && !imageForTurn) || isSending) return;
 
@@ -1320,6 +1355,181 @@ export default function AiScapePage() {
         createdAt: new Date().toISOString(),
       };
 
+      // Intercept "Modify Option 0X (...): <change>" to update ONLY that single design in place
+      // instead of generating a brand new batch of 9 designs.
+      const modifyMatch = text.match(/^Modify Option\s+0?(\d+)(?:\s*\([^)]*\))?:\s*(.+)$/i);
+      if (modifyMatch) {
+        const targetNum = Number(modifyMatch[1]);
+        const changeInstruction = modifyMatch[2].trim();
+        let targetArtifact: LandscapeOptionsArtifact | null = null;
+        let targetOpt: LandscapeOptionItem | null = null;
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const arts = messages[i].artifacts || [];
+          for (const a of arts) {
+            if (a.type === 'landscape_options') {
+              const found =
+                (activeSelectedOption &&
+                  a.options.find((o) => o.id === activeSelectedOption.id)) ||
+                a.options.find((o) => o.optionNumber === targetNum);
+              if (found) {
+                targetArtifact = a;
+                targetOpt = found;
+                break;
+              }
+            }
+          }
+          if (targetOpt) break;
+        }
+
+        if (targetArtifact && targetOpt && targetOpt.beforeImageUrl) {
+          setMessages((prev) => [...prev, userMessage]);
+          if (!overridePrompt) setInputValue('');
+          setPendingUploadDataUrl(null);
+          setIsSending(true);
+          setLoadingStage(`Updating Layout ${String(targetOpt.optionNumber).padStart(2, '0')} in place...`);
+          try {
+            const baseParsed = parseDataUrl(targetOpt.beforeImageUrl);
+            const refParsed = targetOpt.afterImageUrl
+              ? parseDataUrl(targetOpt.afterImageUrl)
+              : null;
+            if (!baseParsed) throw new Error('Missing base photo for this design.');
+            const plantListText = targetOpt.plants
+              .map((p) => `${p.quantity}× ${p.name} (${p.placement})`)
+              .join(', ');
+            const editInstructions = [
+              targetOpt.visualEditPrompt ||
+                `Transform this ${targetArtifact.city} space in ${targetOpt.styleLabel} style.`,
+              `SPECIFIC USER MODIFICATION REQUEST (apply clearly): ${changeInstruction}.`,
+              plantListText ? `Keep these plants: ${plantListText}.` : '',
+              'Keep the existing space architecture, railing, floor, and overall layout cohesive.',
+            ]
+              .filter(Boolean)
+              .join(' ');
+
+            const renderRes = await fetch('/api/render-option', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                imageBase64: baseParsed.base64,
+                mimeType: baseParsed.mimeType,
+                editInstructions,
+                styleLabel: targetOpt.styleLabel,
+                ...(refParsed?.base64
+                  ? {
+                      referenceAfterBase64: refParsed.base64,
+                      referenceAfterMimeType: refParsed.mimeType,
+                    }
+                  : {}),
+              }),
+            });
+            const renderPayload = (await renderRes.json().catch(() => ({}))) as {
+              afterImageUrl?: string;
+              error?: string;
+            };
+            if (!renderRes.ok || !renderPayload.afterImageUrl) {
+              throw new Error(
+                renderPayload.error || 'Could not update that design.'
+              );
+            }
+
+            const updatedOpt: LandscapeOptionItem = {
+              ...targetOpt,
+              afterImageUrl: renderPayload.afterImageUrl,
+              imageError: undefined,
+              visualEditPrompt: editInstructions,
+              ...(targetOpt.perspectiveViews
+                ? {
+                    perspectiveViews: targetOpt.perspectiveViews.map((pv) =>
+                      pv.angleIndex === 0
+                        ? { ...pv, afterImageUrl: renderPayload.afterImageUrl, imageError: undefined }
+                        : pv
+                    ),
+                  }
+                : {}),
+            };
+            const nextOptions = targetArtifact.options.map((o) =>
+              o.id === targetOpt!.id ? updatedOpt : o
+            );
+
+            setMessages((prev) => [
+              ...prev.map((m) =>
+                m.artifacts?.length
+                  ? {
+                      ...m,
+                      artifacts: m.artifacts.map((art) =>
+                        art.id === targetArtifact!.id && art.type === 'landscape_options'
+                          ? { ...art, options: nextOptions }
+                          : art
+                      ),
+                    }
+                  : m
+              ),
+              {
+                id: `asst-mod-${Date.now()}`,
+                role: 'assistant',
+                content: `Updated Layout ${String(updatedOpt.optionNumber).padStart(2, '0')} (${updatedOpt.title}) in place with: "${changeInstruction}". Saved in your Chosen & Edited Designs.`,
+                createdAt: new Date().toISOString(),
+              },
+            ]);
+            setActiveSelectedOption(updatedOpt);
+
+            const currentVisitorId = visitorIdRef.current;
+            const genId = artifactToGenerationIdRef.current[targetArtifact.id] || null;
+            if (currentVisitorId) {
+              if (genId) {
+                void updateDesignGenerationOptionsInDb(
+                  currentVisitorId,
+                  genId,
+                  nextOptions
+                ).catch(() => {});
+              }
+              const viewId = optionIdToViewIdRef.current[updatedOpt.id] || null;
+              if (viewId) {
+                void updateGeneratedViewInDb(currentVisitorId, viewId, updatedOpt).catch(
+                  () => {}
+                );
+              }
+              const selectionId = `sel-${genId || targetArtifact.id}-o${updatedOpt.optionNumber}`;
+              void upsertSelectedDesignToDb(currentVisitorId, {
+                selectionId,
+                generationId: genId,
+                viewId,
+                option: updatedOpt,
+                viewMode: 'full',
+                city: targetArtifact.city || activeCity,
+                lightCondition: activeLightCondition,
+              })
+                .then((persisted) => {
+                  if (!persisted) return;
+                  setSelectedDesigns((prev) => [
+                    persisted,
+                    ...prev.filter((item) => item.id !== persisted.id),
+                  ].slice(0, 20));
+                })
+                .catch(() => {});
+              showDraftNotice('Design updated');
+            }
+          } catch (err) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `err-mod-${Date.now()}`,
+                role: 'assistant',
+                content: '',
+                error:
+                  err instanceof Error
+                    ? err.message
+                    : 'Could not modify that design right now.',
+                createdAt: new Date().toISOString(),
+              },
+            ]);
+          } finally {
+            setIsSending(false);
+          }
+          return;
+        }
+      }
+
       const historyPayload = messages.slice(-8).map((m) => ({
         role: m.role,
         content: m.content,
@@ -1333,7 +1543,9 @@ export default function AiScapePage() {
 
       if (imageForTurn) {
         setLoadingStage(
-          'Rendering all 9 pictorial layout options for your space...'
+          sendOptions?.replaceArtifactId
+            ? 'Updating layouts with your selected plants...'
+            : 'Rendering all 9 pictorial layout options for your space...'
         );
       } else {
         setLoadingStage('Drafting localized planting plan & cost breakdown...');
@@ -1364,8 +1576,12 @@ export default function AiScapePage() {
               additionalImagesPayload.length > 0 ? additionalImagesPayload : undefined,
             activeCity,
             activeLightCondition,
-            environmentConditions,
+            environmentConditions: effectiveEnvConditions,
             spaceDimensions,
+            requiredPlants:
+              requiredPlantsPayload.length > 0
+                ? requiredPlantsPayload
+                : undefined,
           }),
         });
 
@@ -1427,18 +1643,48 @@ export default function AiScapePage() {
           }
         }
 
-        const assistantMessage: ChatMessage = {
-          id: `asst-${Date.now()}`,
-          role: 'assistant',
-          content:
-            payload.reply ||
-            'Your interactive pictorial design options are ready below.',
-          artifacts,
-          toolTraces: payload.toolTraces,
-          createdAt: new Date().toISOString(),
-        };
+        const replaceArtId = sendOptions?.replaceArtifactId;
+        const replacementOptionsArt = replaceArtId
+          ? artifacts.find(
+              (a): a is LandscapeOptionsArtifact => a.type === 'landscape_options'
+            )
+          : undefined;
 
-        setMessages((prev) => [...prev, assistantMessage]);
+        if (replaceArtId && replacementOptionsArt) {
+          setMessages((prev) => [
+            ...prev.map((m) =>
+              m.artifacts?.some((art) => art.id === replaceArtId)
+                ? {
+                    ...m,
+                    artifacts: m.artifacts.map((art) =>
+                      art.id === replaceArtId ? replacementOptionsArt : art
+                    ),
+                  }
+                : m
+            ),
+            {
+              id: `asst-${Date.now()}`,
+              role: 'assistant',
+              content:
+                payload.reply ||
+                'Updated the layouts above with your selected plants. Designs you already customized stay saved in your Chosen & Edited Designs bar.',
+              toolTraces: payload.toolTraces,
+              createdAt: new Date().toISOString(),
+            },
+          ]);
+        } else {
+          const assistantMessage: ChatMessage = {
+            id: `asst-${Date.now()}`,
+            role: 'assistant',
+            content:
+              payload.reply ||
+              'Your interactive pictorial design options are ready below.',
+            artifacts,
+            toolTraces: payload.toolTraces,
+            createdAt: new Date().toISOString(),
+          };
+          setMessages((prev) => [...prev, assistantMessage]);
+        }
 
         // Persist user prompt, generation summary, AND every individual generated view to Firestore
         const currentVisitorId = visitorIdRef.current;
@@ -1454,22 +1700,36 @@ export default function AiScapePage() {
           if (optionsArt) {
             artifactToGenerationIdRef.current[optionsArt.id] = genId;
           }
+          if (beforeAfterArt) {
+            artifactToGenerationIdRef.current[beforeAfterArt.id] = genId;
+          }
+          if (optionsArt || beforeAfterArt) {
+            activeDraftIdRef.current = genId;
+            setActiveDraftId(genId);
+          }
 
           void saveDesignGenerationToDb(currentVisitorId, {
             generationId: genId,
             uploadedPhotoId: activeUploadedPhotoIdRef.current,
             prompt: userMessage.content,
-            assistantReply: assistantMessage.content,
+            assistantReply:
+              payload.reply ||
+              'Your interactive pictorial design options are ready below.',
             city: optionsArt?.city || activeCity,
             lightCondition: activeLightCondition,
+            environmentConditions: effectiveEnvConditions,
+            spaceDimensions,
             artifacts,
             uploadedImageUrl: imageForTurn,
           })
             .then((savedRecord) => {
               if (savedRecord) {
                 setGenerationHistory((prev) =>
-                  [savedRecord, ...prev].slice(0, 20)
+                  [savedRecord, ...prev.filter((g) => g.id !== savedRecord.id)].slice(0, 20)
                 );
+                if (optionsArt || beforeAfterArt) {
+                  showDraftNotice('Saved as draft');
+                }
               }
             })
             .catch(() => {});
@@ -1521,6 +1781,8 @@ export default function AiScapePage() {
       designPasses,
       selectedSampleId,
       visitorId,
+      activeSelectedOption,
+      showDraftNotice,
     ]
   );
 
@@ -1560,7 +1822,17 @@ export default function AiScapePage() {
               currentVisitorId,
               genId,
               bounded
-            ).catch(() => {});
+            )
+              .then(() => {
+                const nowMs = Date.now();
+                setGenerationHistory((prev) =>
+                  prev
+                    .map((g) => (g.id === genId ? { ...g, updatedAtMs: nowMs } : g))
+                    .sort((a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs))
+                );
+                showDraftNotice('Draft updated');
+              })
+              .catch(() => {});
           }
           for (const opt of bounded) {
             const viewId = optionIdToViewIdRef.current[opt.id];
@@ -1573,14 +1845,15 @@ export default function AiScapePage() {
         }, 1200);
       }
     },
-    []
+    [showDraftNotice]
   );
 
   const handleSelectGalleryOption = useCallback(
     (
       artifactId: string,
       option: LandscapeOptionItem,
-      viewMode: 'full' | 'compare'
+      viewMode: 'full' | 'compare',
+      immediate?: boolean
     ) => {
       setActiveSelectedOption(option);
 
@@ -1591,11 +1864,7 @@ export default function AiScapePage() {
       const viewId = optionIdToViewIdRef.current[option.id] || null;
       const selectionId = `sel-${genId || artifactId}-o${option.optionNumber}`;
 
-      if (selectedDesignTimerRef.current) {
-        window.clearTimeout(selectedDesignTimerRef.current);
-      }
-
-      selectedDesignTimerRef.current = window.setTimeout(() => {
+      const persistNow = () => {
         void upsertSelectedDesignToDb(currentVisitorId, {
           selectionId,
           generationId: genId,
@@ -1613,7 +1882,22 @@ export default function AiScapePage() {
             });
           })
           .catch(() => {});
-      }, 350);
+      };
+
+      const prevTimer = selectedDesignTimersRef.current[selectionId];
+      if (prevTimer) {
+        window.clearTimeout(prevTimer);
+        delete selectedDesignTimersRef.current[selectionId];
+      }
+
+      if (immediate) {
+        persistNow();
+      } else {
+        selectedDesignTimersRef.current[selectionId] = window.setTimeout(() => {
+          delete selectedDesignTimersRef.current[selectionId];
+          persistNow();
+        }, 350);
+      }
     },
     [activeCity, activeLightCondition]
   );
@@ -1626,6 +1910,28 @@ export default function AiScapePage() {
       persistWorkOrders([order, ...workOrders].slice(0, 20));
       if (visitorIdRef.current) {
         void saveWorkOrderToDb(visitorIdRef.current, order).catch(() => {});
+        const bookedGenId = activeDraftIdRef.current;
+        if (bookedGenId) {
+          void updateGenerationStatusInDb(
+            visitorIdRef.current,
+            bookedGenId,
+            'booked',
+            order.orderId
+          ).catch(() => {});
+          const nowMs = Date.now();
+          setGenerationHistory((prev) =>
+            prev.map((g) =>
+              g.id === bookedGenId
+                ? {
+                    ...g,
+                    draftStatus: 'booked',
+                    bookedOrderId: order.orderId,
+                    updatedAtMs: nowMs,
+                  }
+                : g
+            )
+          );
+        }
         if (whatsappNotification) {
           void saveWhatsAppMessageToDb(visitorIdRef.current, {
             id: whatsappNotification.id,
@@ -1926,17 +2232,70 @@ export default function AiScapePage() {
     (record: PersistedGenerationRecord) => {
       if (record.city) setActiveCity(record.city);
       if (record.lightCondition) setActiveLightCondition(record.lightCondition);
-      if (record.beforeImagePreview) {
-        setActiveImageDataUrl(record.beforeImagePreview);
-        setPendingUploadDataUrl(record.beforeImagePreview);
-        setExtraSpacePhotos([]);
+      if (record.environmentConditions) {
+        setEnvironmentConditions(record.environmentConditions);
       }
-
+      if (record.spaceDimensions !== undefined) {
+        setSpaceDimensions(record.spaceDimensions || null);
+      }
       const matchingViews = generatedViews
         .filter((v) => v.generationId === record.id)
         .sort((a, b) => a.optionNumber - b.optionNumber);
 
+      if (record.beforeImagePreview) {
+        setActiveImageDataUrl(record.beforeImagePreview);
+        setExtraSpacePhotos([]);
+      }
+      // Only attach as a pending upload when the draft has no generated views yet;
+      // otherwise the confusing "Generate 9 Layout Options" bar would appear under the restored design.
+      setPendingUploadDataUrl(
+        matchingViews.length === 0 && record.beforeImagePreview
+          ? record.beforeImagePreview
+          : null
+      );
+
+      activeDraftIdRef.current = record.id;
+      setActiveDraftId(record.id);
+
       if (matchingViews.length > 0) {
+        if (
+          record.artifactType === 'before_after' &&
+          matchingViews.length === 1 &&
+          matchingViews[0].plants.length === 0 &&
+          matchingViews[0].costItems.length === 0 &&
+          matchingViews[0].afterImagePreview
+        ) {
+          const view = matchingViews[0];
+          const baArtifact: BeforeAfterArtifact = {
+            id: `restored-ba-${record.id}-${Date.now()}`,
+            type: 'before_after',
+            title: view.title || record.title,
+            summary: view.summary || record.assistantReply || '',
+            beforeImageUrl:
+              view.beforeImagePreview || record.beforeImagePreview || '',
+            afterImageUrl: view.afterImagePreview || '',
+            editInstructions: view.visualEditPrompt || record.prompt || '',
+            preservedElements: [],
+          };
+          artifactToGenerationIdRef.current[baArtifact.id] = record.id;
+          optionIdToViewIdRef.current[baArtifact.id] = view.id;
+          setInspectedBeforeAfter(baArtifact);
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `restored-session-${Date.now()}`,
+              role: 'assistant',
+              content: `Resumed draft "${record.title}". You can keep refining this design below.`,
+              artifacts: [baArtifact],
+              createdAt: new Date().toISOString(),
+            },
+          ]);
+          showDraftNotice('Draft loaded — edits auto-save');
+          setInspectorTab('studio');
+          setMobileInspectorOpen(false);
+          return;
+        }
+
         const artifactId = `restored-gen-${record.id}-${Date.now()}`;
         artifactToGenerationIdRef.current[artifactId] = record.id;
 
@@ -1948,6 +2307,7 @@ export default function AiScapePage() {
             optionNumber: v.optionNumber,
             title: v.title,
             styleLabel: v.styleLabel,
+            layoutFocus: v.layoutFocus,
             tagline: v.tagline || '',
             summary: v.summary || '',
             beforeImageUrl:
@@ -1972,7 +2332,12 @@ export default function AiScapePage() {
           title: record.title,
           city: record.city || activeCity,
           lightCondition: record.lightCondition || activeLightCondition,
-          climateNote: `Restored ${restoredOptions.length} saved pictorial views from your studio history.`,
+          environmentConditions:
+            record.environmentConditions || environmentConditions,
+          spaceDimensions: record.spaceDimensions ?? spaceDimensions,
+          climateNote:
+            record.climateNote ||
+            `Resumed ${restoredOptions.length} saved design options from your draft.`,
           userRequestSummary: record.prompt,
           beforeImageUrl:
             record.beforeImagePreview ||
@@ -1986,11 +2351,12 @@ export default function AiScapePage() {
           {
             id: `restored-session-${Date.now()}`,
             role: 'assistant',
-            content: `Restored ${restoredOptions.length} saved pictorial views from "${record.title}".`,
+            content: `Resumed draft "${record.title}" with ${restoredOptions.length} saved ${restoredOptions.length === 1 ? 'view' : 'views'}. You can continue modifying plants, costs, or generating updates.`,
             artifacts: [restoredArtifact],
             createdAt: new Date().toISOString(),
           },
         ]);
+        showDraftNotice('Draft loaded — edits auto-save');
         setInspectorTab('studio');
         setMobileInspectorOpen(false);
         return;
@@ -1999,13 +2365,44 @@ export default function AiScapePage() {
       if (record.prompt) {
         setInputValue(record.prompt);
       }
+      showDraftNotice('Draft prompt loaded');
       setInspectorTab('studio');
       setMobileInspectorOpen(false);
       requestAnimationFrame(() => {
         textareaRef.current?.focus();
       });
     },
-    [generatedViews, activeCity, activeLightCondition]
+    [
+      generatedViews,
+      activeCity,
+      activeLightCondition,
+      environmentConditions,
+      spaceDimensions,
+      showDraftNotice,
+    ]
+  );
+
+  const handleDeleteDraft = useCallback(
+    (generationId: string) => {
+      setGenerationHistory((prev) => prev.filter((g) => g.id !== generationId));
+      setGeneratedViews((prev) =>
+        prev.filter((v) => v.generationId !== generationId)
+      );
+      setSelectedDesigns((prev) =>
+        prev.filter((s) => s.generationId !== generationId)
+      );
+      if (activeDraftIdRef.current === generationId) {
+        activeDraftIdRef.current = null;
+        setActiveDraftId(null);
+      }
+      if (visitorIdRef.current) {
+        void deleteGenerationDraftFromDb(visitorIdRef.current, generationId).catch(
+          () => {}
+        );
+      }
+      showDraftNotice('Draft deleted');
+    },
+    [showDraftNotice]
   );
 
   const handleReuseUploadedPhoto = useCallback(
@@ -2125,6 +2522,10 @@ export default function AiScapePage() {
 
   const handleBookSelectedDesign = useCallback(
     (design: PersistedSelectedDesign) => {
+      if (design.generationId) {
+        activeDraftIdRef.current = design.generationId;
+        setActiveDraftId(design.generationId);
+      }
       const option = toLandscapeOptionFromSelected(design);
       setMobileInspectorOpen(false);
       setFinalizingTarget({
@@ -2390,12 +2791,12 @@ export default function AiScapePage() {
               setInspectorTab('saved');
               setMobileInspectorOpen(true);
             }}
-            aria-label={`Saved (${savedDesigns.length})`}
+            aria-label={`Drafts (${generationHistory.length})`}
             className="h-9 sm:min-h-[34px] px-2 sm:px-3 whitespace-nowrap shrink-0"
           >
             <Bookmark className="h-4 w-4 shrink-0" />
-            <span className="hidden sm:inline">Saved ({savedDesigns.length})</span>
-            <span className="sm:hidden text-[11px] font-mono-tabular">{savedDesigns.length}</span>
+            <span className="hidden sm:inline">Drafts ({generationHistory.length})</span>
+            <span className="sm:hidden text-[11px] font-mono-tabular">{generationHistory.length}</span>
           </Button>
           {messages.length > 0 && (
             <Button
@@ -2496,10 +2897,10 @@ export default function AiScapePage() {
                     >
                       <span className="inline-flex items-center gap-2.5">
                         <Bookmark className="h-4 w-4 text-[#1B3B2B]" />
-                        Saved Designs
+                        Drafts
                       </span>
                       <span className="font-mono-tabular text-[11px] text-[#5B635C]">
-                        {savedDesigns.length}
+                        {generationHistory.length}
                       </span>
                     </button>
 
@@ -3019,6 +3420,94 @@ export default function AiScapePage() {
                     </div>
                   )}
 
+                  {/* Continue Saved Design Drafts strip on empty workspace */}
+                  {generationHistory.some((g) => g.draftStatus !== 'booked') && (
+                    <section className="rounded-2xl border border-[#E4DFD4] bg-white p-4 sm:p-5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#5B635C]">
+                            Continue a Design Draft
+                          </h3>
+                          <p className="mt-0.5 text-xs text-[#6B746C]">
+                            Pick up where you left off and keep refining your
+                            landscape layout.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspectorTab('saved');
+                            setMobileInspectorOpen(true);
+                          }}
+                          className="text-xs font-semibold text-[#1B3B2B] hover:underline whitespace-nowrap cursor-pointer"
+                        >
+                          View all ({generationHistory.length})
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        {generationHistory
+                          .filter((g) => g.draftStatus !== 'booked')
+                          .slice(0, 3)
+                          .map((gen) => {
+                            const viewsCount = generatedViews.filter(
+                              (v) => v.generationId === gen.id
+                            ).length;
+                            const updatedMs = gen.updatedAtMs || gen.createdAtMs;
+                            const previewSrc =
+                              gen.afterImagePreview || gen.beforeImagePreview;
+                            return (
+                              <div
+                                key={gen.id}
+                                className="group relative flex flex-col overflow-hidden rounded-xl border border-[#E4DFD4] bg-[#FAF8F4] text-left transition-colors hover:border-[#1B3B2B] hover:bg-white"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteDraft(gen.id);
+                                  }}
+                                  aria-label={`Remove draft ${gen.title}`}
+                                  title="Delete draft and all its contents"
+                                  className="absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#181C18]/75 text-white shadow-sm backdrop-blur-[2px] transition-colors hover:bg-[#8C4532] cursor-pointer"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRestoreGeneration(gen)}
+                                  className="flex flex-1 flex-col text-left cursor-pointer"
+                                >
+                                  {previewSrc && (
+                                    <div className="aspect-[16/10] w-full overflow-hidden bg-[#EAE5DC]">
+                                      <img
+                                        src={previewSrc}
+                                        alt={gen.title}
+                                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                                      />
+                                    </div>
+                                  )}
+                                  <div className={`p-3 space-y-1 ${!previewSrc ? 'pr-10' : ''}`}>
+                                    <p className="text-xs font-semibold text-[#181C18] line-clamp-1">
+                                      {gen.title}
+                                    </p>
+                                    <p className="text-[11px] text-[#6B746C] truncate">
+                                      {new Date(updatedMs).toLocaleDateString()}
+                                      {viewsCount > 0
+                                        ? ` · ${viewsCount} ${viewsCount === 1 ? 'view' : 'views'}`
+                                        : ''}
+                                    </p>
+                                    <p className="pt-0.5 text-[11px] font-semibold text-[#1B3B2B]">
+                                      Continue Draft →
+                                    </p>
+                                  </div>
+                                </button>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </section>
+                  )}
+
                   {/* Mobile / Tablet Quick Site Settings Trigger (Right panel lives in drawer on <lg) */}
                   <button
                     type="button"
@@ -3123,25 +3612,49 @@ export default function AiScapePage() {
                                     artifact={artifact}
                                     environmentConditions={environmentConditions}
                                     onEnvironmentChange={handleUpdateEnvironmentConditions}
-                                    onSelectAndFinalize={(option, city) =>
-                                      setFinalizingTarget({ option, city })
-                                    }
+                                    onSelectAndFinalize={(option, city) => {
+                                      const genId = artifactToGenerationIdRef.current[artifact.id];
+                                      if (genId) {
+                                        activeDraftIdRef.current = genId;
+                                        setActiveDraftId(genId);
+                                      }
+                                      setFinalizingTarget({ option, city });
+                                    }}
                                     onOptionsUpdated={
                                       handleUpdateGalleryOptions
                                     }
                                     onSelectOption={handleSelectGalleryOption}
+                                    selectedDesigns={selectedDesigns}
+                                    onRestoreSelectedDesign={handleRestoreSelectedDesign}
+                                    onDeleteSelectedDesign={handleDeleteSelectedDesign}
                                     onInspectOptionBeforeAfter={(ba) => {
                                       setInspectedBeforeAfter(ba);
                                       setInspectorTab('studio');
                                     }}
-                                    onRedesignWithPlants={(plantNames, conds) => {
+                                    onRedesignWithPlants={(plantNames, conds, replaceArtifactId) => {
+                                      const cleanedPlants = Array.from(
+                                        new Set(
+                                          plantNames
+                                            .map((n) => n.trim())
+                                            .filter(Boolean)
+                                        )
+                                      ).slice(0, 12);
                                       const envSummary = buildEnvironmentPromptSummary(
                                         conds,
-                                        plantNames
+                                        cleanedPlants
                                       );
+                                      const mustIncludeText =
+                                        cleanedPlants.length > 0
+                                          ? ` EVERY layout MUST prominently include these exact selected plants: ${cleanedPlants.join(', ')}.`
+                                          : '';
                                       void sendMessage(
-                                        `Generate updated pictorial landscaping layout options for this space in ${artifact.city || activeCity} using ${envSummary}, with matching pots, care materials, and itemized scaping costs.`,
-                                        activeImageDataUrl || undefined
+                                        `Generate updated pictorial landscaping layout options for this space in ${artifact.city || activeCity} using ${envSummary}.${mustIncludeText} Include matching pots, care materials, and itemized scaping costs.`,
+                                        activeImageDataUrl || undefined,
+                                        {
+                                          requiredPlants: cleanedPlants,
+                                          environmentConditions: conds,
+                                          replaceArtifactId,
+                                        }
                                       );
                                     }}
                                     onRequestModify={(opt) => {
@@ -3276,6 +3789,26 @@ export default function AiScapePage() {
                     className="rounded-md p-1 text-[#6B746C] hover:bg-[#EFECE4] hover:text-[#181C18] cursor-pointer"
                   >
                     <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Subtle Draft Auto-Save Notice */}
+              {draftNotice && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[#D8E2DA] bg-[#F2F6F3] px-3 py-1.5 text-[11px] font-medium text-[#1B3B2B]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    {draftNotice}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectorTab('saved');
+                      setMobileInspectorOpen(true);
+                    }}
+                    className="font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer"
+                  >
+                    View Drafts
                   </button>
                 </div>
               )}
@@ -3483,6 +4016,8 @@ export default function AiScapePage() {
             onLoadSavedDesign={handleRestoreSavedDesign}
             onDeleteSavedDesign={handleDeleteSavedDesign}
             onRestoreGeneration={handleRestoreGeneration}
+            onDeleteDraft={handleDeleteDraft}
+            activeDraftId={activeDraftId}
             onReuseUploadedPhoto={handleReuseUploadedPhoto}
             onDeleteUploadedPhoto={handleDeleteUploadedPhoto}
             onRestoreSelectedDesign={handleRestoreSelectedDesign}
@@ -3567,6 +4102,8 @@ export default function AiScapePage() {
               onLoadSavedDesign={handleRestoreSavedDesign}
               onDeleteSavedDesign={handleDeleteSavedDesign}
               onRestoreGeneration={handleRestoreGeneration}
+              onDeleteDraft={handleDeleteDraft}
+              activeDraftId={activeDraftId}
               onReuseUploadedPhoto={handleReuseUploadedPhoto}
               onDeleteUploadedPhoto={handleDeleteUploadedPhoto}
               onRestoreSelectedDesign={handleRestoreSelectedDesign}

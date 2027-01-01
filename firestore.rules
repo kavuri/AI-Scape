@@ -275,6 +275,12 @@ service cloud.firestore {
           'optionsSummary',
           'beforeImagePreview',
           'afterImagePreview',
+          'draftStatus',
+          'bookedOrderId',
+          'climateNote',
+          'environmentConditions',
+          'spaceDimensions',
+          'lastModifiedAtIso',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -294,6 +300,15 @@ service cloud.firestore {
         (data.optionsSummary.size() == 0 || data.optionsSummary[0] is map) &&
         isOptionalString(data, 'beforeImagePreview', 220000) &&
         isOptionalString(data, 'afterImagePreview', 220000) &&
+        (!('draftStatus' in data) || data.draftStatus == null || (
+          data.draftStatus is string && data.draftStatus.size() <= 16 &&
+          data.draftStatus in ['draft', 'booked']
+        )) &&
+        isOptionalString(data, 'bookedOrderId', 80) &&
+        isOptionalString(data, 'climateNote', 600) &&
+        isValidEnvironmentConditions(data) &&
+        isValidSpaceDimensions(data) &&
+        isOptionalString(data, 'lastModifiedAtIso', 40) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -326,6 +341,7 @@ service cloud.firestore {
           'optionNumber',
           'title',
           'styleLabel',
+          'layoutFocus',
           'tagline',
           'summary',
           'visualEditPrompt',
@@ -352,6 +368,7 @@ service cloud.firestore {
         data.optionNumber is number && data.optionNumber >= 1 && data.optionNumber <= 9 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         data.styleLabel is string && data.styleLabel.size() <= 120 &&
+        isOptionalString(data, 'layoutFocus', 120) &&
         isOptionalString(data, 'tagline', 240) &&
         isOptionalString(data, 'summary', 1500) &&
         isOptionalString(data, 'visualEditPrompt', 2000) &&
@@ -848,6 +865,12 @@ service cloud.firestore {
               'optionsSummary',
               'optionCount',
               'afterImagePreview',
+              'draftStatus',
+              'bookedOrderId',
+              'climateNote',
+              'environmentConditions',
+              'spaceDimensions',
+              'lastModifiedAtIso',
               'updatedAt'
             ]) ||
             (

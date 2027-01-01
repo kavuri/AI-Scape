@@ -86,6 +86,97 @@ function matchCostItemForPlant(
   return bestScore > 0 ? bestIdx : -1;
 }
 
+function resolveRequiredPlants(
+  rawNames: string[] | undefined,
+  speciesMap: Map<string, SpeciesWithVendorPricing>
+): {
+  requiredSpecies: SpeciesWithVendorPricing[];
+  unresolvedNames: string[];
+  allRequiredLabels: string[];
+} {
+  const cleaned = Array.isArray(rawNames)
+    ? Array.from(
+        new Set(
+          rawNames
+            .filter((n): n is string => typeof n === 'string')
+            .map((n) => n.trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 12)
+    : [];
+
+  const requiredSpecies: SpeciesWithVendorPricing[] = [];
+  const seenIds = new Set<string>();
+  const unresolvedNames: string[] = [];
+  const allRequiredLabels: string[] = [];
+
+  for (const raw of cleaned) {
+    const resolved =
+      speciesMap.size > 0
+        ? resolveDesignPlantToSpecies(raw, undefined, raw, speciesMap)
+        : null;
+    if (resolved && resolved.speciesId !== 'generic_indian_balcony_ornamental') {
+      if (!seenIds.has(resolved.speciesId)) {
+        seenIds.add(resolved.speciesId);
+        requiredSpecies.push(resolved);
+        allRequiredLabels.push(resolved.commonName);
+      }
+    } else {
+      unresolvedNames.push(raw);
+      allRequiredLabels.push(raw);
+    }
+  }
+
+  return { requiredSpecies, unresolvedNames, allRequiredLabels };
+}
+
+function pinRequiredSpeciesFirst(
+  candidates: SpeciesWithVendorPricing[],
+  requiredSpecies: SpeciesWithVendorPricing[]
+): SpeciesWithVendorPricing[] {
+  if (requiredSpecies.length === 0) return candidates;
+  const requiredIds = new Set(requiredSpecies.map((s) => s.speciesId));
+  return [...requiredSpecies, ...candidates.filter((c) => !requiredIds.has(c.speciesId))];
+}
+
+function pickPlacementZone(
+  sp: SpeciesWithVendorPricing,
+  allowHanging: boolean
+): 'hanging' | 'railing' | 'floor' {
+  const zones = (sp.careGuide?.placementZones || []).map((z) => z.toLowerCase());
+  if (allowHanging && zones.some((z) => z.includes('hang'))) return 'hanging';
+  if (zones.some((z) => z.includes('rail'))) return 'railing';
+  return 'floor';
+}
+
+function defaultPotForPlacement(placement: 'hanging' | 'railing' | 'floor'): string {
+  if (placement === 'hanging') return 'Hanging macramé basket';
+  if (placement === 'railing') return 'Railing planter box';
+  return 'Terracotta or ceramic floor pot';
+}
+
+function formatMandatoryPlantsBlock(
+  requiredSpecies: SpeciesWithVendorPricing[],
+  unresolvedNames: string[]
+): string {
+  if (requiredSpecies.length === 0 && unresolvedNames.length === 0) return '';
+  const lines = [
+    ...requiredSpecies.map(
+      (sp) =>
+        `- MANDATORY: species_id="${sp.speciesId}" | name="${sp.commonName}"${sp.careGuide?.botanicalName ? ` (${sp.careGuide.botanicalName})` : ''}`
+    ),
+    ...unresolvedNames.map((name) => `- MANDATORY: name="${name}"`),
+  ];
+  return [
+    'MANDATORY USER-SELECTED PLANTS (STRICT REQUIREMENT):',
+    'The user specifically chose the following plants for this redesign. EVERY generated layout option MUST prominently feature ALL of these exact plants as core focal plants in:',
+    '(a) the plants[] array (with exact speciesId and name),',
+    '(b) the costItems[] array (matching plant line items), AND',
+    '(c) the visualEditPrompt (explicitly naming each selected plant and describing its visible placement in the photo).',
+    ...lines,
+  ].join('\n');
+}
+
 const TEXT_MODEL = 'gemini-3.5-flash-lite';
 const IMAGE_EDIT_MODEL = 'gemini-3.1-flash-lite-image';
 
@@ -566,6 +657,7 @@ export async function executeGenerateLandscapeOptions(params: {
   count?: number;
   startOptionNumber?: number;
   existingLayouts?: Array<{ title: string; styleLabel: string; layoutFocus?: string }>;
+  requiredPlants?: string[];
 }): Promise<LandscapeOptionsArtifact> {
   const ai = getGeminiClient();
   const requestedCount = Math.min(9, Math.max(1, params.count ?? 9));
@@ -617,7 +709,13 @@ export async function executeGenerateLandscapeOptions(params: {
     console.warn('Could not load plant_species catalog for landscape options:', err);
   }
 
-  const speciesCatalogPrompt = formatSpeciesCatalogForPrompt(candidateSpecies);
+  const { requiredSpecies, unresolvedNames, allRequiredLabels } = resolveRequiredPlants(
+    params.requiredPlants,
+    speciesMap
+  );
+  const prioritizedCandidates = pinRequiredSpeciesFirst(candidateSpecies, requiredSpecies);
+  const mandatoryPlantsBlock = formatMandatoryPlantsBlock(requiredSpecies, unresolvedNames);
+  const speciesCatalogPrompt = formatSpeciesCatalogForPrompt(prioritizedCandidates);
 
   const envSummaryLines = env
     ? [
@@ -651,18 +749,25 @@ export async function executeGenerateLandscapeOptions(params: {
     `User Style / Request: ${params.stylePreference}`,
     `Additional Constraints: ${params.constraints || 'None specified'}`,
     priorText,
+    mandatoryPlantsBlock,
     speciesCatalogPrompt,
     '',
     `Requirements for the ${requestedCount} layout option${requestedCount === 1 ? '' : 's'}:`,
     '1. DO NOT organize, name, or differentiate options as low-cost, medium-cost, or high-cost tiers (never use words like "Budget", "Low Cost", "Mid-Tier", "Economy", "Premium", or "Luxury" in titles or labels). Instead, vary the SPATIAL LAYOUT and aesthetic direction across all 9 concepts—such as vertical railing cascades with open floor, tiered corner sanctuaries, asymmetric perimeter frames, sculptural specimen groupings, herb & trellis walls, stepped timber/stone borders, Mediterranean terracotta rows, hanging macramé canopies, and warm lantern evening nooks.',
-    params.spaceDimensions
-      ? '2. SCALE plant counts, planter counts, hanging baskets, and potting soil strictly to the Measured Space Dimensions above! Choose 3–6 distinct plant entries whose summed quantities match the Recommended Container & Plant Capacity range (floor pots, railing planters, hanging baskets, and soil kg). Do NOT add hanging baskets if clearance is below 7.5 ft, and avoid oversized trees in narrow spaces.'
-      : '2. Keep each option concise and crisp (3 plant entries, 2-3 decor/material entries, 5-6 costItems) so all 9 options fit cleanly and completely in the JSON response.',
-    '3. Recommend ONLY plants present in the APPROVED PLANT SPECIES CATALOG above that thrive in the stated city climate, light condition, and user constraints (such as pet safety or low maintenance). Set each plant\'s speciesId to its exact catalog species_id and use its avg_vendor_price as unitPrice when listed. Include watering, fertilizer, sunlightCare, and maintenanceNeeded (all concise phrases) for EVERY plant.',
+    allRequiredLabels.length > 0
+      ? `2. Include ALL ${allRequiredLabels.length} MANDATORY USER-SELECTED PLANTS listed above as the primary plants at the front of EVERY option's plants[] array (vary their arrangement, pot styles, heights, and pairings across the ${requestedCount} layouts so each option feels spatially distinct while showcasing the exact same selected plants).${params.spaceDimensions ? ' Scale plant quantities and containers to the Measured Space Dimensions above.' : ''}`
+      : params.spaceDimensions
+        ? '2. SCALE plant counts, planter counts, hanging baskets, and potting soil strictly to the Measured Space Dimensions above! Choose 3–6 distinct plant entries whose summed quantities match the Recommended Container & Plant Capacity range (floor pots, railing planters, hanging baskets, and soil kg). Do NOT add hanging baskets if clearance is below 7.5 ft, and avoid oversized trees in narrow spaces.'
+        : '2. Keep each option concise and crisp (3 plant entries, 2-3 decor/material entries, 5-6 costItems) so all 9 options fit cleanly and completely in the JSON response.',
+    allRequiredLabels.length > 0
+      ? '3. Use the exact speciesId and avg_vendor_price/price from the catalog for every plant. Include watering, fertilizer, sunlightCare, and maintenanceNeeded (all concise phrases) for EVERY plant. Only add extra non-selected plants if needed to complete the layout, and prioritize the selected plants first.'
+      : '3. Recommend ONLY plants present in the APPROVED PLANT SPECIES CATALOG above that thrive in the stated city climate, light condition, and user constraints (such as pet safety or low maintenance). Set each plant\'s speciesId to its exact catalog species_id and use its avg_vendor_price as unitPrice when listed. Include watering, fertilizer, sunlightCare, and maintenanceNeeded (all concise phrases) for EVERY plant.',
     '4. For every decor/material item (pots, hanging baskets, railing planters, floor mats/deck tiles, trellises, warm lights), specify exact localized unitPrice, realistic quantities matching the measured space, and concise visual details (dimensions, finish, color, and where placed in the rendered layout).',
     '5. Include plants, planters, lighting, potting soil (sized to the measured space when provided), and gardener installation/setup labor in costItems.',
     '6. Localize currencyCode, currencySymbol, and realistic local nursery + gardener installation prices for the user city.',
-    '7. Write vivid, concrete 2-sentence visualEditPrompt instructions for each option so the photo editor generates 9 unmistakably distinct after-photos of the exact uploaded space.',
+    allRequiredLabels.length > 0
+      ? `7. Write vivid, concrete 2-sentence visualEditPrompt instructions for each option that EXPLICITLY name and visibly place ALL of these user-selected plants: ${allRequiredLabels.join(', ')}. Make the ${requestedCount} after-photos unmistakably distinct in layout while clearly displaying these exact plants.`
+      : '7. Write vivid, concrete 2-sentence visualEditPrompt instructions for each option so the photo editor generates 9 unmistakably distinct after-photos of the exact uploaded space.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -706,6 +811,101 @@ export async function executeGenerateLandscapeOptions(params: {
 
   if (rawOptions.length === 0) {
     throw new Error('Could not generate landscaping layout concepts for this space.');
+  }
+
+  // Deterministically guarantee every user-selected plant is in every option's plants[]
+  // and visualEditPrompt BEFORE image rendering so both visuals and itemized lists match.
+  const allowHanging = !(
+    params.spaceDimensions?.heightFt && params.spaceDimensions.heightFt < 7.5
+  );
+  if (requiredSpecies.length > 0 || unresolvedNames.length > 0) {
+    for (const opt of rawOptions) {
+      const currentPlants = Array.isArray(opt.plants) ? [...opt.plants] : [];
+      const presentSpeciesIds = new Set<string>();
+      const presentNames = new Set<string>();
+
+      for (const p of currentPlants) {
+        const resolved =
+          speciesMap.size > 0
+            ? resolveDesignPlantToSpecies(p.name, p.botanicalName, p.speciesId, speciesMap)
+            : null;
+        if (resolved && resolved.speciesId !== 'generic_indian_balcony_ornamental') {
+          presentSpeciesIds.add(resolved.speciesId);
+          presentNames.add(resolved.commonName.toLowerCase());
+        }
+        if (p.name) presentNames.add(p.name.toLowerCase().trim());
+      }
+
+      const injectedPlants: LandscapeOptionItem['plants'] = [];
+      for (const sp of requiredSpecies) {
+        if (presentSpeciesIds.has(sp.speciesId)) continue;
+        const placement = pickPlacementZone(sp, allowHanging);
+        const unitPrice =
+          currencyCode === 'INR' && sp.effectivePrice && sp.effectivePrice > 0
+            ? Math.max(1, Math.round(sp.effectivePrice))
+            : 0;
+        injectedPlants.push({
+          speciesId: sp.speciesId,
+          name: sp.commonName,
+          botanicalName: sp.careGuide?.botanicalName || '',
+          placement,
+          quantity: 1,
+          potPairing: defaultPotForPlacement(placement),
+          unitPrice,
+          totalPrice: unitPrice,
+          avgVendorPrice: sp.avgVendorPrice ?? null,
+          minVendorPrice: sp.minVendorPrice ?? null,
+          ownerPrice: sp.ownerPrice ?? null,
+          effectivePrice: sp.effectivePrice ?? null,
+          vendorListingCount: sp.vendorListingCount ?? 0,
+          pricedListingCount: sp.pricedListingCount ?? 0,
+          recommendedSupplyTags: sp.recommendedSupplyTags || [],
+          watering:
+            sp.careGuide?.watering || 'Water when top 1–2 inches of soil feel dry.',
+          fertilizer:
+            sp.careGuide?.fertilizer || 'Slow-release organic feed every 4–6 weeks.',
+          sunlightCare:
+            sp.careGuide?.sunlight || `Acclimated to ${params.lightCondition}.`,
+          maintenanceNeeded:
+            sp.careGuide?.pruningAndCare ||
+            'Trim spent leaves monthly and check pot drainage holes.',
+        });
+      }
+
+      for (const name of unresolvedNames) {
+        if (presentNames.has(name.toLowerCase())) continue;
+        injectedPlants.push({
+          name,
+          botanicalName: '',
+          placement: 'floor',
+          quantity: 1,
+          potPairing: 'Terracotta or ceramic floor pot',
+          unitPrice: 0,
+          totalPrice: 0,
+          watering: 'Water when top 1–2 inches of soil feel dry.',
+          fertilizer: 'Slow-release organic feed every 4–6 weeks.',
+          sunlightCare: `Acclimated to ${params.lightCondition}.`,
+          maintenanceNeeded: 'Trim spent leaves monthly and check pot drainage holes.',
+        });
+      }
+
+      if (injectedPlants.length > 0) {
+        opt.plants = [...injectedPlants, ...currentPlants];
+      }
+
+      const lowerVisualPrompt = (opt.visualEditPrompt || '').toLowerCase();
+      const missingVisualNames = allRequiredLabels.filter((label) => {
+        const lower = label.toLowerCase();
+        if (lowerVisualPrompt.includes(lower)) return false;
+        const mainWord = lower.split(/[^a-z0-9]+/).find((w) => w.length >= 4);
+        return mainWord ? !lowerVisualPrompt.includes(mainWord) : true;
+      });
+      if (missingVisualNames.length > 0) {
+        opt.visualEditPrompt = `IMPORTANT — MUST VISIBLY INCLUDE THESE EXACT PLANTS: ${missingVisualNames.join(', ')} arranged prominently in the space. ${opt.visualEditPrompt || ''}`.trim();
+      } else if (allRequiredLabels.length > 0 && opt.visualEditPrompt) {
+        opt.visualEditPrompt = `Prominently showcase these exact user-selected plants: ${allRequiredLabels.join(', ')}. ${opt.visualEditPrompt}`;
+      }
+    }
   }
 
   // Render all 9 pictorial options with controlled concurrency against the user's uploaded photograph
@@ -1093,6 +1293,7 @@ export async function executeGenerateDesignPlan(params: {
   imageBase64?: string;
   mimeType?: string;
   additionalImages?: Array<{ base64: string; mimeType: string; dataUrl: string }>;
+  requiredPlants?: string[];
 }): Promise<DesignPlanArtifact> {
   const ai = getGeminiClient();
   const env = params.environmentConditions;
@@ -1129,7 +1330,13 @@ export async function executeGenerateDesignPlan(params: {
     console.warn('Could not load plant_species catalog for design plan:', err);
   }
 
-  const speciesCatalogPrompt = formatSpeciesCatalogForPrompt(candidateSpecies);
+  const { requiredSpecies, unresolvedNames, allRequiredLabels } = resolveRequiredPlants(
+    params.requiredPlants,
+    speciesMap
+  );
+  const prioritizedCandidates = pinRequiredSpeciesFirst(candidateSpecies, requiredSpecies);
+  const mandatoryPlantsBlock = formatMandatoryPlantsBlock(requiredSpecies, unresolvedNames);
+  const speciesCatalogPrompt = formatSpeciesCatalogForPrompt(prioritizedCandidates);
 
   const spaceBlock = params.spaceDimensions
     ? buildSpaceSizingPromptBlock(params.spaceDimensions)
@@ -1151,10 +1358,13 @@ export async function executeGenerateDesignPlan(params: {
     env?.petSafeOnly ? 'Pet Safety: Strictly pet-safe non-toxic plants only' : '',
     spaceBlock,
     `User Constraints & Preferences: ${params.constraints}`,
+    mandatoryPlantsBlock,
     speciesCatalogPrompt,
     '',
     'Requirements:',
-    '1. Recommend ONLY plants from the APPROVED PLANT SPECIES CATALOG above that thrive naturally in the stated city climate, light condition, and user constraints. Set speciesId to the exact catalog species_id and use avg_vendor_price when listed.',
+    allRequiredLabels.length > 0
+      ? `1. MUST include ALL of these user-selected plants first across the appropriate zones: ${allRequiredLabels.join(', ')}. Set speciesId to the exact catalog species_id and use avg_vendor_price/price when listed.`
+      : '1. Recommend ONLY plants from the APPROVED PLANT SPECIES CATALOG above that thrive naturally in the stated city climate, light condition, and user constraints. Set speciesId to the exact catalog species_id and use avg_vendor_price when listed.',
     params.spaceDimensions
       ? '2. Size the exact number of hanging baskets, railing planters, floor pots, and potting soil bags strictly to the Measured Space Dimensions and Recommended Container & Plant Capacity above. Omit hanging plants if vertical clearance is below 7.5 ft.'
       : '2. Categorize plants accurately across hanging, railing, and floor zones (provide at least 1-3 plants per applicable zone).',
@@ -1290,6 +1500,92 @@ export async function executeGenerateDesignPlan(params: {
   const hanging = (parsed.hangingPlants || []).map((p) => enrichPlanPlant(p, 'hanging'));
   const railing = (parsed.railingPlants || []).map((p) => enrichPlanPlant(p, 'railing'));
   const floor = (parsed.floorPlants || []).map((p) => enrichPlanPlant(p, 'floor'));
+
+  // Deterministically inject any missing user-selected plants into the design plan zones + costItems
+  const planAllowHanging = !(
+    params.spaceDimensions?.heightFt && params.spaceDimensions.heightFt < 7.5
+  );
+  if (requiredSpecies.length > 0 || unresolvedNames.length > 0) {
+    const allExisting = [...hanging, ...railing, ...floor];
+    const presentIds = new Set(
+      allExisting.map((p) => p.speciesId).filter((id): id is string => Boolean(id))
+    );
+    const presentLowerNames = new Set(allExisting.map((p) => p.name.toLowerCase().trim()));
+
+    for (const sp of requiredSpecies) {
+      if (presentIds.has(sp.speciesId) || presentLowerNames.has(sp.commonName.toLowerCase())) {
+        continue;
+      }
+      const zone = pickPlacementZone(sp, planAllowHanging);
+      const hasPricing =
+        currencyCode === 'INR' && sp.effectivePrice !== null && sp.effectivePrice > 0;
+      const priceSource: 'owner_override' | 'vendor_min' | 'estimated' = hasPricing
+        ? sp.effectivePriceSource === 'owner_override'
+          ? 'owner_override'
+          : 'vendor_min'
+        : 'estimated';
+      const unitPrice = hasPricing ? Math.max(1, Math.round(sp.effectivePrice!)) : 0;
+
+      const injected: PlantRecommendation = {
+        speciesId: sp.speciesId,
+        name: sp.commonName,
+        botanicalName: sp.careGuide?.botanicalName || '',
+        placement: zone,
+        lightNeed: sp.careGuide?.sunlight || params.lightCondition,
+        watering: sp.careGuide?.watering || 'Water when top 1–2 inches of soil feel dry.',
+        potSuggestion: defaultPotForPlacement(zone),
+        whyItFits: 'User-selected plant for this landscape design.',
+        avgVendorPrice: sp.avgVendorPrice ?? null,
+        minVendorPrice: sp.minVendorPrice ?? null,
+        ownerPrice: sp.ownerPrice ?? null,
+        effectivePrice: sp.effectivePrice ?? null,
+        vendorListingCount: sp.vendorListingCount ?? 0,
+        pricedListingCount: sp.pricedListingCount ?? 0,
+        priceSource,
+      };
+      if (zone === 'hanging') hanging.unshift(injected);
+      else if (zone === 'railing') railing.unshift(injected);
+      else floor.unshift(injected);
+
+      costItems.unshift({
+        item: `${sp.commonName} (${defaultPotForPlacement(zone)})`,
+        category: 'plant',
+        placement: zone,
+        quantity: 1,
+        unitPrice,
+        totalPrice: unitPrice,
+        speciesId: sp.speciesId,
+        priceSource,
+        notes: hasPricing
+          ? priceSource === 'owner_override'
+            ? 'Owner-set catalog price'
+            : `Min vendor price across ${sp.pricedListingCount} priced listing${sp.pricedListingCount === 1 ? '' : 's'}`
+          : undefined,
+      });
+    }
+
+    for (const name of unresolvedNames) {
+      if (presentLowerNames.has(name.toLowerCase())) continue;
+      const injected: PlantRecommendation = {
+        name,
+        botanicalName: '',
+        placement: 'floor',
+        lightNeed: params.lightCondition,
+        watering: 'Water when top 1–2 inches of soil feel dry.',
+        potSuggestion: 'Terracotta or ceramic floor pot',
+        whyItFits: 'User-selected plant for this landscape design.',
+      };
+      floor.unshift(injected);
+      costItems.unshift({
+        item: `${name} (Nursery Plant)`,
+        category: 'plant',
+        placement: 'floor',
+        quantity: 1,
+        unitPrice: 0,
+        totalPrice: 0,
+      });
+    }
+  }
 
   const subtotal = costItems.reduce((sum, item) => sum + item.totalPrice, 0);
 

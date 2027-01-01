@@ -284,6 +284,35 @@
           "description": "Image path or compressed thumbnail data URL.",
           "maxLength": 220000
         },
+        "draftStatus": {
+          "type": "string",
+          "description": "Draft lifecycle state for generated design sessions.",
+          "enum": ["draft", "booked"],
+          "maxLength": 16
+        },
+        "bookedOrderId": {
+          "type": "string",
+          "description": "Optional work order ID once a draft is booked.",
+          "maxLength": 80
+        },
+        "climateNote": {
+          "type": "string",
+          "description": "Regional climate/environment summary captured with the draft.",
+          "maxLength": 600
+        },
+        "environmentConditions": {
+          "type": "object",
+          "description": "Optional site environmental conditions active when the draft was created."
+        },
+        "spaceDimensions": {
+          "type": "object",
+          "description": "Optional manual or measured space dimensions active when the draft was created."
+        },
+        "lastModifiedAtIso": {
+          "type": "string",
+          "description": "Client ISO timestamp of the latest draft edit.",
+          "maxLength": 40
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -353,6 +382,11 @@
         "styleLabel": {
           "type": "string",
           "description": "Design style category.",
+          "maxLength": 120
+        },
+        "layoutFocus": {
+          "type": "string",
+          "description": "Optional spatial focus description for the layout option.",
           "maxLength": 120
         },
         "tagline": {
